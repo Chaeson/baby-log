@@ -1,16 +1,17 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordsPage, filterEvents } from "./records-page";
-import { loadGrowthHistory, loadHealthRecords, loadTimeline, request, type TimelineEvent } from "@/lib/api";
+import { loadGrowthHistory, loadHealthRecords, loadTimeline, recordCare, request, type TimelineEvent } from "@/lib/api";
 vi.mock("@/components/workspace", () => ({ useWorkspace: () => ({ family: { id: "family" }, dashboard: { children: [{ childId: "a", name: "첫째" }, { childId: "b", name: "둘째" }] } }) }));
-vi.mock("@/lib/api", () => ({ loadTimeline: vi.fn(), loadHealthRecords: vi.fn(), loadGrowthHistory: vi.fn(), request: vi.fn() }));
+vi.mock("@/lib/api", () => ({ loadTimeline: vi.fn(), loadHealthRecords: vi.fn(), loadGrowthHistory: vi.fn(), recordCare: vi.fn(), request: vi.fn() }));
 const event = (id: string, childId: string, type: TimelineEvent["eventType"], diaperType: TimelineEvent["diaperType"] = null): TimelineEvent => ({ id, childId, childName: childId === "a" ? "첫째" : "둘째", eventType: type, diaperType, occurredAt: "2026-09-07T05:00:00Z", amountMl: type === "FEEDING" ? 120 : null, startedAt: null, endedAt: null, memo: null, burped: null });
 describe("date timeline", () => {
   beforeEach(() => {
     vi.mocked(loadTimeline).mockReset();
     vi.mocked(loadHealthRecords).mockReset().mockResolvedValue({ familyId: "family", from: "", to: "", records: [] });
     vi.mocked(loadGrowthHistory).mockReset().mockResolvedValue({ familyId: "family", childId: "a", measurements: [] });
+    vi.mocked(recordCare).mockReset().mockResolvedValue({ id: "saved" });
     vi.mocked(request).mockReset().mockResolvedValue({});
   });
   it("includes BOTH in both diaper filters and keeps child isolation", () => {
@@ -53,5 +54,42 @@ describe("date timeline", () => {
     await user.type(screen.getByRole("spinbutton", { name: "몸무게" }), "7.25");
     await user.click(screen.getByRole("button", { name: "성장 기록하기" }));
     expect(request).toHaveBeenCalledWith("/families/family/growth-measurements", expect.objectContaining({ method: "POST" }));
+  });
+
+  it("manually records a past feeding for the selected child and refreshes the timeline", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [] });
+    render(<RecordsPage />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "수기 기록 추가" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "기록할 아이" }), "b");
+    await user.type(screen.getByRole("spinbutton", { name: "분유량 (ml)" }), "90");
+    fireEvent.change(screen.getByLabelText("기록 시각"), { target: { value: "2026-09-07T10:30" } });
+    await user.click(screen.getByRole("radio", { name: "트림 했어요" }));
+    await user.type(screen.getByRole("textbox", { name: "육아 기록 메모" }), "천천히 먹음");
+    await user.click(screen.getByRole("button", { name: "분유 기록 저장" }));
+
+    expect(recordCare).toHaveBeenCalledWith({
+      type: "FEEDING", childId: "b", amountMl: 90,
+      occurredAt: new Date("2026-09-07T10:30").toISOString(), burped: true, memo: "천천히 먹음",
+    });
+    await waitFor(() => expect(loadTimeline).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("status")).toHaveTextContent("분유 기록을 저장했어요");
+  });
+
+  it("manually records a completed sleep as one closed interval", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [] });
+    render(<RecordsPage />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "수기 기록 추가" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "기록 종류" }), "SLEEP");
+    fireEvent.change(screen.getByLabelText("수면 시작 시각"), { target: { value: "2026-09-07T09:00" } });
+    fireEvent.change(screen.getByLabelText("수면 종료 시각"), { target: { value: "2026-09-07T10:00" } });
+    await user.click(screen.getByRole("button", { name: "수면 기록 저장" }));
+
+    expect(recordCare).toHaveBeenCalledWith({
+      type: "SLEEP_START", childId: "a",
+      startedAt: new Date("2026-09-07T09:00").toISOString(),
+      endedAt: new Date("2026-09-07T10:00").toISOString(),
+    });
   });
 });

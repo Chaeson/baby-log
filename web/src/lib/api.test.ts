@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadWorkspace, recordCare, request, setupFamily } from "./api";
+import { API_REQUEST_TIMEOUT_MS, loadWorkspace, recordCare, request, setupFamily } from "./api";
 import { dateRange, seoulDate } from "./dates";
 
 afterEach(() => vi.unstubAllGlobals());
 describe("care API boundary", () => {
+  it("fails a stalled Lambda request before a duplicate write becomes tempting", () => {
+    expect(API_REQUEST_TIMEOUT_MS).toBe(15_000);
+  });
   it("maps server totals and open sleep ID without mock fallback", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ id: "family", name: "가족" }))
       .mockResolvedValueOnce(Response.json({ familyId: "family", date: "2026-09-07", generatedAt: "2026-09-07T12:00:00Z", children: [{ childId: "child", name: "첫째", birthOrder: 1, feedingTotalMl: 120, feedingCount: 1, peeCount: 0, poopCount: 0, sleepMinutes: 30, currentState: { lastFeeding: null, lastPeeAt: null, lastPoopAt: null, sleep: { status: "SLEEPING", since: "2026-09-07T11:30:00Z", eventId: "sleep" } } }] }))
@@ -18,14 +21,14 @@ describe("care API boundary", () => {
   });
   it("posts care types with exact API contracts", async () => {
     const fetcher = vi.fn().mockImplementation(async () => Response.json({ id: "saved" })); vi.stubGlobal("fetch", fetcher);
-    await recordCare({ type: "FEEDING", childId: "child", amountMl: 120 });
-    expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/events/feedings"), expect.objectContaining({ method: "POST", body: JSON.stringify({ childId: "child", amountMl: 120 }) }));
-    await recordCare({ type: "DIAPER", childId: "child", diaperType: "POOP" });
+    await recordCare({ type: "FEEDING", childId: "child", amountMl: 120, occurredAt: "2026-09-07T01:30:00.000Z" });
+    expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/events/feedings"), expect.objectContaining({ method: "POST", body: JSON.stringify({ childId: "child", amountMl: 120, occurredAt: "2026-09-07T01:30:00.000Z" }) }));
+    await recordCare({ type: "DIAPER", childId: "child", diaperType: "POOP", occurredAt: "2026-09-07T02:30:00.000Z", memo: "보통" });
     expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/events/diapers"), expect.anything());
-    await recordCare({ type: "SLEEP_START", childId: "child" });
+    await recordCare({ type: "SLEEP_START", childId: "child", startedAt: "2026-09-07T03:00:00.000Z", endedAt: "2026-09-07T04:00:00.000Z" });
     expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/events/sleeps/start"), expect.anything());
-    await recordCare({ type: "SLEEP_END", sleepId: "sleep" });
-    expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/events/sleeps/sleep/end"), expect.objectContaining({ body: "{}" }));
+    await recordCare({ type: "SLEEP_END", sleepId: "sleep", endedAt: "2026-09-07T04:00:00.000Z" });
+    expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/events/sleeps/sleep/end"), expect.objectContaining({ body: JSON.stringify({ endedAt: "2026-09-07T04:00:00.000Z" }) }));
   });
   it("creates family and children in a single request", async () => {
     const fetcher = vi.fn().mockResolvedValue(Response.json({ family: { id: "family" }, children: [] })); vi.stubGlobal("fetch", fetcher);

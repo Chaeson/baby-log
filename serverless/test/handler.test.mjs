@@ -104,6 +104,17 @@ test("session, family setup, feeding and dashboard keep the existing API contrac
   assert.equal(sleepEnd.statusCode, 200, sleepEnd.body);
   const awake = JSON.parse((await handler(event("GET", `/api/v1/families/${workspace.family.id}/dashboard/today`))).body);
   assert.equal(awake.children[1].currentState.sleep.status, "AWAKE");
+
+  const completedSleep = await handler(event("POST", "/api/v1/events/sleeps/start", {
+    childId: workspace.children[0].id,
+    startedAt: "2026-09-07T00:00:00.000Z",
+    endedAt: "2026-09-07T01:00:00.000Z",
+    memo: "수기 입력",
+  }));
+  assert.equal(completedSleep.statusCode, 201, completedSleep.body);
+  assert.equal(JSON.parse(completedSleep.body).endedAt, "2026-09-07T01:00:00.000Z");
+  const afterCompletedSleep = JSON.parse((await handler(event("GET", `/api/v1/families/${workspace.family.id}/dashboard/today`))).body);
+  assert.equal(afterCompletedSleep.children[0].currentState.sleep.status, "AWAKE");
 });
 
 test("public config works while protected requests require an API Gateway JWT", async () => {
