@@ -113,7 +113,7 @@ export function AdditionalRecords({ familyId, childSummaries, from, to }: {
       <button className="action primary w-full" disabled={busy}>{kind === "TEMPERATURE" ? "체온" : kind === "MEDICATION" ? "투약" : "증상"} 기록하기</button>
     </form>}
     {panel === "GROWTH" && <form className="space-y-3 rounded-2xl border border-line p-4" onSubmit={(event) => { event.preventDefault(); void submitGrowth(event.currentTarget); }}>
-      <label className="block text-sm font-bold">측정일<input name="measuredOn" type="date" required max={seoulDate()} defaultValue={seoulDate()} className="field mt-2" /></label>
+      <label className="block min-w-0 text-sm font-bold">측정일<input name="measuredOn" type="date" required max={seoulDate()} defaultValue={seoulDate()} className="field mt-2 min-w-0 max-w-full" /></label>
       <div className="grid grid-cols-2 gap-3">
         <label className="text-sm font-bold">몸무게 (kg)<input aria-label="몸무게" name="weightKg" type="number" inputMode="decimal" min="0.1" max="50" step="0.001" className="field mt-2" /></label>
         <label className="text-sm font-bold">키 (cm)<input aria-label="키" name="heightCm" type="number" inputMode="decimal" min="20" max="150" step="0.01" className="field mt-2" /></label>

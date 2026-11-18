@@ -5,7 +5,16 @@
   .panel { @apply rounded-3xl border border-line bg-surface p-5; }
   .action { @apply inline-flex min-h-12 items-center justify-center rounded-2xl border border-line bg-surface px-4 py-2 text-sm font-bold disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-accent; }
   .primary { @apply border-ink bg-ink text-surface; }
-  .field { @apply min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-base text-ink focus-visible:outline-2 focus-visible:outline-accent; }
+  .field { @apply min-h-12 min-w-0 max-w-full w-full rounded-xl border border-line bg-surface px-3 text-base text-ink focus-visible:outline-2 focus-visible:outline-accent; }
+}
+
+/* Mobile Safari keeps a large intrinsic width for native date controls. */
+input.field[type="date"],
+input.field[type="datetime-local"] {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 :root {

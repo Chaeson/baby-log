@@ -87,13 +87,13 @@ export function RecordActions({ familyId, event, onChanged }: {
       <button type="button" className="action min-h-10 flex-1 text-accent-deep" aria-label={`${event.childName} ${label} 삭제`} onClick={() => setMode("DELETE")}>삭제</button>
     </div>}
     {mode === "EDIT" && <form className="space-y-3" onSubmit={save}>
-      <label className="block text-sm font-bold">{event.eventType === "SLEEP" ? "수면 시작 시각" : "기록 시각"}<input aria-label="수정 기록 시각" type="datetime-local" required className="field mt-2" value={occurredAt} onChange={(change) => setOccurredAt(change.target.value)} /></label>
+      <label className="block min-w-0 text-sm font-bold">{event.eventType === "SLEEP" ? "수면 시작 시각" : "기록 시각"}<input aria-label="수정 기록 시각" type="datetime-local" required className="field mt-2 min-w-0 max-w-full" value={occurredAt} onChange={(change) => setOccurredAt(change.target.value)} /></label>
       {event.eventType === "FEEDING" && <>
         <label className="block text-sm font-bold">분유량 (ml)<input aria-label="수정 분유량 (ml)" type="number" inputMode="numeric" min="1" max="2000" required className="field mt-2" value={amount} onChange={(change) => setAmount(change.target.value)} /></label>
         <label className="block text-sm font-bold">트림 여부<select className="field mt-2" value={burp} onChange={(change) => setBurp(change.target.value as typeof burp)}><option value="">선택 안 함</option><option value="yes">트림 완료</option><option value="no">트림 미완료</option></select></label>
       </>}
       {event.eventType === "DIAPER" && <label className="block text-sm font-bold">대소변 종류<select className="field mt-2" value={diaperType} onChange={(change) => setDiaperType(change.target.value as typeof diaperType)}><option value="PEE">소변</option><option value="POOP">대변</option><option value="BOTH">소변 · 대변 모두</option></select></label>}
-      {event.eventType === "SLEEP" && <label className="block text-sm font-bold">수면 종료 시각<input aria-label="수정 수면 종료 시각" type="datetime-local" required={Boolean(event.endedAt)} min={occurredAt} className="field mt-2" value={endedAt} onChange={(change) => setEndedAt(change.target.value)} /></label>}
+      {event.eventType === "SLEEP" && <label className="block min-w-0 text-sm font-bold">수면 종료 시각<input aria-label="수정 수면 종료 시각" type="datetime-local" required={Boolean(event.endedAt)} min={occurredAt} className="field mt-2 min-w-0 max-w-full" value={endedAt} onChange={(change) => setEndedAt(change.target.value)} /></label>}
       <label className="block text-sm font-bold">메모<textarea aria-label="수정 메모" maxLength={1000} className="field mt-2 min-h-20 resize-none" value={memo} onChange={(change) => setMemo(change.target.value)} /></label>
       {error && <p role="alert" className="text-sm text-accent-deep">{error}</p>}
       <div className="grid grid-cols-2 gap-2"><button type="button" className="action" disabled={busy} onClick={() => setMode("NONE")}>취소</button><button className="action primary" disabled={busy}>{busy ? "저장 중…" : "수정 저장"}</button></div>

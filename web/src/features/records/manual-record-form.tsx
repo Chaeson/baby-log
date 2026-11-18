@@ -103,10 +103,10 @@ export function ManualRecordForm({ childSummaries, onSaved }: {
         <label className="text-sm font-bold">기록 종류<select aria-label="기록 종류" className="field mt-2" value={kind} onChange={(event) => { setKind(event.target.value as ManualKind); setMessage(null); setError(null); }}><option value="FEEDING">분유</option><option value="DIAPER">대소변</option><option value="SLEEP">수면</option></select></label>
       </div>
 
-      {kind === "SLEEP" ? <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm font-bold">수면 시작 시각<input aria-label="수면 시작 시각" type="datetime-local" required className="field mt-2" value={sleepStartedAt} onChange={(event) => setSleepStartedAt(event.target.value)} /></label>
-        <label className="text-sm font-bold">수면 종료 시각<input aria-label="수면 종료 시각" type="datetime-local" required className="field mt-2" min={sleepStartedAt} value={sleepEndedAt} onChange={(event) => setSleepEndedAt(event.target.value)} /></label>
-      </div> : <label className="block text-sm font-bold">기록 시각<input aria-label="기록 시각" type="datetime-local" required className="field mt-2" value={occurredAt} onChange={(event) => setOccurredAt(event.target.value)} /></label>}
+      {kind === "SLEEP" ? <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+        <label className="min-w-0 text-sm font-bold">수면 시작 시각<input aria-label="수면 시작 시각" type="datetime-local" required className="field mt-2 min-w-0 max-w-full" value={sleepStartedAt} onChange={(event) => setSleepStartedAt(event.target.value)} /></label>
+        <label className="min-w-0 text-sm font-bold">수면 종료 시각<input aria-label="수면 종료 시각" type="datetime-local" required className="field mt-2 min-w-0 max-w-full" min={sleepStartedAt} value={sleepEndedAt} onChange={(event) => setSleepEndedAt(event.target.value)} /></label>
+      </div> : <label className="block min-w-0 text-sm font-bold">기록 시각<input aria-label="기록 시각" type="datetime-local" required className="field mt-2 min-w-0 max-w-full" value={occurredAt} onChange={(event) => setOccurredAt(event.target.value)} /></label>}
 
       {kind === "FEEDING" && <>
         <label className="block text-sm font-bold">분유량 (ml)<input aria-label="분유량 (ml)" type="number" inputMode="numeric" min="1" max="2000" required className="field mt-2" value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
