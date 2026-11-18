@@ -117,3 +117,4 @@ Web은 기본적으로 `http://127.0.0.1:8080`을 호출합니다. 다른 주소
 OpenAI API는 Backend에서만 호출하며 Web에 API 키를 두지 않습니다.
 
 엔드포인트는 [docs/API.md](docs/API.md), 설계 경계와 다음 연결 방식은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)를 참고하세요.
+다음 개발 범위의 포함·제외 기능과 데이터 제약은 [docs/NEXT_SCOPE.md](docs/NEXT_SCOPE.md)를 기준으로 합니다.
