@@ -13,6 +13,7 @@ describe("care API boundary", () => {
     expect(result.dashboard.children[0].feeding.totalMl).toBe(120);
     expect(result.dashboard.children[0].currentState.sleep.eventId).toBe("sleep");
     expect(result.dashboard.children[0].sleep.totalMinutes).toBe(30);
+    expect(fetcher.mock.calls[0][0]).toBe("/backend/api/v1/families/family");
     expect(fetcher.mock.calls[0][1].cache).toBe("no-store");
   });
   it("posts care types with exact API contracts", async () => {
