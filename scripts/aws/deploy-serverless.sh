@@ -26,6 +26,12 @@ stack_output() {
     --output text
 }
 
+bootstrap_api_domain="example.invalid"
+if "${aws_cmd[@]}" cloudformation describe-stacks --stack-name twinlog-serverless >/dev/null 2>&1; then
+  existing_api_url="$(stack_output twinlog-serverless ApiUrl)"
+  bootstrap_api_domain="${existing_api_url#https://}"
+fi
+
 "${aws_cmd[@]}" cloudformation deploy \
   --stack-name twinlog-budget \
   --template-file "${repo_root}/infra/aws/budget.yml" \
@@ -35,6 +41,7 @@ stack_output() {
 "${aws_cmd[@]}" cloudformation deploy \
   --stack-name twinlog-web \
   --template-file "${repo_root}/infra/aws/web.yml" \
+  --parameter-overrides ApiDomain="${bootstrap_api_domain}" \
   --no-fail-on-empty-changeset
 web_origin="$(stack_output twinlog-web WebOrigin)"
 web_bucket="$(stack_output twinlog-web BucketName)"
@@ -76,11 +83,18 @@ trap 'rm -f "${packaged_template}"' EXIT
   --parameter-overrides AuthIssuer="${auth_issuer}" AuthClientId="${auth_client_id}" AuthTokenUrl="${auth_domain}/oauth2/token" AuthRedirectUri="${web_origin}/dashboard" WebAllowedOrigin="${web_origin}" LogRetentionDays=7 \
   --no-fail-on-empty-changeset
 api_url="$(stack_output twinlog-serverless ApiUrl)"
+api_domain="${api_url#https://}"
+
+"${aws_cmd[@]}" cloudformation deploy \
+  --stack-name twinlog-web \
+  --template-file "${repo_root}/infra/aws/web.yml" \
+  --parameter-overrides ApiDomain="${api_domain}" \
+  --no-fail-on-empty-changeset
 
 (
   cd "${repo_root}/web"
   STATIC_EXPORT=1 \
-  NEXT_PUBLIC_API_BASE_URL="${api_url}" \
+  NEXT_PUBLIC_API_BASE_URL="${web_origin}" \
   NEXT_PUBLIC_AUTH_DOMAIN="${auth_domain}" \
   NEXT_PUBLIC_AUTH_CLIENT_ID="${auth_client_id}" \
   NEXT_PUBLIC_AUTH_REDIRECT_URI="${web_origin}/dashboard" \
