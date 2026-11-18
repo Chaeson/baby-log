@@ -80,6 +80,12 @@ class NextScopeIntegrationTest(
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""{"name":"잘못된 제품","canWeightG":800,"scoopWeightG":0,"waterMlPerScoop":30}"""),
         ).andExpect(status().isBadRequest)
+
+        mvc.perform(post("/api/v1/families/$familyId/formula-cans/$canId/close"))
+            .andExpect(status().isNoContent)
+        mvc.perform(get("/api/v1/families/$familyId/formula-inventory"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.activeCan").doesNotExist())
     }
 
     @Test
