@@ -128,4 +128,17 @@ describe("date timeline", () => {
     expect(deleteCareEvent).toHaveBeenCalledWith("family", "2");
     await waitFor(() => expect(loadTimeline).toHaveBeenCalledTimes(2));
   });
+
+  it("keeps all date and time inputs shrinkable on narrow mobile screens", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [] });
+    render(<RecordsPage />);
+    expect(screen.getByLabelText("날짜 선택")).toHaveClass("min-w-0", "max-w-full");
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "수기 기록 추가" }));
+    expect(screen.getByLabelText("기록 시각")).toHaveClass("min-w-0", "max-w-full");
+    await user.selectOptions(screen.getByRole("combobox", { name: "기록 종류" }), "SLEEP");
+    expect(screen.getByLabelText("수면 시작 시각")).toHaveClass("min-w-0", "max-w-full");
+    expect(screen.getByLabelText("수면 종료 시각")).toHaveClass("min-w-0", "max-w-full");
+  });
 });
