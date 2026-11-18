@@ -6,6 +6,7 @@ import { loadTimeline, type TimelineEvent } from "@/lib/api";
 import { dateRange, recordTime, seoulDate, shiftDate } from "@/lib/dates";
 import { useRemote } from "@/lib/use-remote";
 import { AdditionalRecords } from "./additional-records";
+import { ManualRecordForm } from "./manual-record-form";
 
 export type EventFilter = "ALL" | "FEEDING" | "SLEEP" | "PEE" | "POOP";
 export function filterEvents(events: TimelineEvent[], childId: string, type: EventFilter) {
@@ -14,7 +15,7 @@ export function filterEvents(events: TimelineEvent[], childId: string, type: Eve
 }
 
 export function RecordsPage() {
-  const { family, dashboard } = useWorkspace();
+  const { family, dashboard, refresh } = useWorkspace();
   const [date, setDate] = useState(() => seoulDate());
   const [days, setDays] = useState(1);
   const [child, setChild] = useState("ALL");
@@ -35,6 +36,7 @@ export function RecordsPage() {
 
   return <main className="page space-y-5">
     <header className="flex items-center justify-between"><h1 className="text-3xl font-bold">기록</h1><button className="action" disabled={loading} onClick={() => setRevision(revision + 1)}>새로고침</button></header>
+    <ManualRecordForm childSummaries={dashboard.children} onSaved={() => { setRevision((value) => value + 1); void refresh(); }} />
     <section className="panel space-y-4" aria-label="기록 필터">
       <div className="flex flex-wrap gap-2">
         {([['오늘', 1, 0], ['어제', 1, -1], ['최근 7일', 7, 0], ['최근 30일', 30, 0]] as const).map(([label, count, offset]) => <button key={label} type="button" className="action" onClick={() => { setDate(shiftDate(seoulDate(), offset)); setDays(count); }}>{label}</button>)}
@@ -42,7 +44,7 @@ export function RecordsPage() {
       <label className="block text-sm font-bold">날짜 선택<input aria-label="날짜 선택" type="date" value={date} max={seoulDate()} className="field mt-2" onChange={(e) => { if (e.target.value) { setDate(e.target.value); setDays(1); } }} /></label>
       <div className="grid grid-cols-2 gap-3">
         <label className="text-sm font-bold">아이<select className="field mt-2" value={child} onChange={(e) => setChild(e.target.value)}><option value="ALL">전체 아이</option>{dashboard.children.map((item) => <option key={item.childId} value={item.childId}>{item.name}</option>)}</select></label>
-        <label className="text-sm font-bold">기록 종류<select className="field mt-2" value={type} onChange={(e) => setType(e.target.value as EventFilter)}>{Object.entries({ ALL: "전체 기록", FEEDING: "분유", SLEEP: "수면", PEE: "소변", POOP: "대변" }).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="text-sm font-bold">기록 종류<select aria-label="필터 기록 종류" className="field mt-2" value={type} onChange={(e) => setType(e.target.value as EventFilter)}>{Object.entries({ ALL: "전체 기록", FEEDING: "분유", SLEEP: "수면", PEE: "소변", POOP: "대변" }).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       </div>
       <p className="text-sm text-ink-muted">{shiftDate(date, 1 - days)} ~ {date} · 서울 시간 · {events.length}개 기록</p>
     </section>

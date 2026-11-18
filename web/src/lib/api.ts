@@ -6,6 +6,9 @@ import { authHeaders } from "./auth";
 export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "/backend").replace(/\/$/, "");
 export const FAMILY_STORAGE_KEY = "twinlog:family:v1";
 export const ZONE_ID = "Asia/Seoul";
+// Lambda cold starts should stay well below this limit. A longer timeout would
+// hide a failed invocation and increase the chance of duplicate care records.
+export const API_REQUEST_TIMEOUT_MS = 15_000;
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -16,7 +19,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const cancel = () => controller.abort();
   if (init.signal?.aborted) controller.abort();
   init.signal?.addEventListener("abort", cancel, { once: true });
-  const timeout = setTimeout(cancel, 15_000);
+  const timeout = setTimeout(cancel, API_REQUEST_TIMEOUT_MS);
   try {
     const response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
       ...init,
@@ -89,16 +92,21 @@ export const setupFamily = (name: string, children: ChildInput[]) =>
   request<{ family: Family; children: Child[] }>("/families/setup", { method: "POST", body: JSON.stringify({ name, children }) });
 
 export type CareCommand =
-  | { type: "FEEDING"; childId: string; amountMl: number; burped?: boolean; memo?: string }
-  | { type: "DIAPER"; childId: string; diaperType: "PEE" | "POOP" | "BOTH" }
-  | { type: "SLEEP_START"; childId: string }
-  | { type: "SLEEP_END"; sleepId: string };
+  | { type: "FEEDING"; childId: string; amountMl: number; occurredAt?: string; burped?: boolean; memo?: string }
+  | { type: "DIAPER"; childId: string; diaperType: "PEE" | "POOP" | "BOTH"; occurredAt?: string; memo?: string }
+  | { type: "SLEEP_START"; childId: string; startedAt?: string; endedAt?: string; memo?: string }
+  | { type: "SLEEP_END"; sleepId: string; endedAt?: string };
+
+export type CareRecord = { id: string; childId: string };
 
 export function recordCare(command: CareCommand) {
-  if (command.type === "SLEEP_END") return request(`/events/sleeps/${encodeURIComponent(command.sleepId)}/end`, { method: "POST", body: "{}" });
+  if (command.type === "SLEEP_END") {
+    const body = command.endedAt ? { endedAt: command.endedAt } : {};
+    return request<CareRecord>(`/events/sleeps/${encodeURIComponent(command.sleepId)}/end`, { method: "POST", body: JSON.stringify(body) });
+  }
   const paths = { FEEDING: "feedings", DIAPER: "diapers", SLEEP_START: "sleeps/start" };
   const { type, ...body } = command;
-  return request(`/events/${paths[type]}`, { method: "POST", body: JSON.stringify(body) });
+  return request<CareRecord>(`/events/${paths[type]}`, { method: "POST", body: JSON.stringify(body) });
 }
 
 export type TimelineEvent = {

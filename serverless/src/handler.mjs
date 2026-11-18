@@ -354,6 +354,8 @@ async function startSleep(event, input = bodyOf(event)) {
   const id = uuid();
   const createdAt = nowIso();
   const occurredAt = input.startedAt ? requireInstant(input.startedAt, "startedAt") : createdAt;
+  const endedAt = input.endedAt ? requireInstant(input.endedAt, "endedAt") : null;
+  if (endedAt && endedAt <= occurredAt) throw problem(400, "Sleep end must be after its start");
   const item = {
     pk: `FAMILY#${child.familyId}`,
     sk: eventKey(occurredAt, id),
@@ -365,11 +367,15 @@ async function startSleep(event, input = bodyOf(event)) {
     childName: child.name,
     occurredAt,
     startedAt: occurredAt,
-    endedAt: null,
+    endedAt,
     memo: clampMemo(input.memo),
     createdAt,
     updatedAt: createdAt,
   };
+  if (endedAt) {
+    await store.put(item, "attribute_not_exists(pk) AND attribute_not_exists(sk)");
+    return eventResponse(item);
+  }
   try {
     await store.transact([
       { put: item, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },

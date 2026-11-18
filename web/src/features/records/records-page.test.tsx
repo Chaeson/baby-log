@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordsPage, filterEvents } from "./records-page";
 import { loadGrowthHistory, loadHealthRecords, loadTimeline, recordCare, request, type TimelineEvent } from "@/lib/api";
-vi.mock("@/components/workspace", () => ({ useWorkspace: () => ({ family: { id: "family" }, dashboard: { children: [{ childId: "a", name: "첫째" }, { childId: "b", name: "둘째" }] } }) }));
+vi.mock("@/components/workspace", () => ({ useWorkspace: () => ({ family: { id: "family" }, dashboard: { children: [{ childId: "a", name: "첫째" }, { childId: "b", name: "둘째" }] }, refresh: vi.fn() }) }));
 vi.mock("@/lib/api", () => ({ loadTimeline: vi.fn(), loadHealthRecords: vi.fn(), loadGrowthHistory: vi.fn(), recordCare: vi.fn(), request: vi.fn() }));
 const event = (id: string, childId: string, type: TimelineEvent["eventType"], diaperType: TimelineEvent["diaperType"] = null): TimelineEvent => ({ id, childId, childName: childId === "a" ? "첫째" : "둘째", eventType: type, diaperType, occurredAt: "2026-09-07T05:00:00Z", amountMl: type === "FEEDING" ? 120 : null, startedAt: null, endedAt: null, memo: null, burped: null });
 describe("date timeline", () => {
@@ -11,7 +11,7 @@ describe("date timeline", () => {
     vi.mocked(loadTimeline).mockReset();
     vi.mocked(loadHealthRecords).mockReset().mockResolvedValue({ familyId: "family", from: "", to: "", records: [] });
     vi.mocked(loadGrowthHistory).mockReset().mockResolvedValue({ familyId: "family", childId: "a", measurements: [] });
-    vi.mocked(recordCare).mockReset().mockResolvedValue({ id: "saved" });
+    vi.mocked(recordCare).mockReset().mockResolvedValue({ id: "saved", childId: "a" });
     vi.mocked(request).mockReset().mockResolvedValue({});
   });
   it("includes BOTH in both diaper filters and keeps child isolation", () => {
