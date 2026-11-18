@@ -1,8 +1,45 @@
-// The short-lived Cognito ID token stays only in memory. Reloading starts a fresh authorization flow.
+// Keep the short-lived Cognito ID token in the current browser session only.
+// This survives a refresh but is cleared when the browser session ends.
 let idToken: string | null = null;
 let expiresAt = 0;
+const sessionKey = "twinlog:auth:session:v1";
+
+function clearSavedLogin() {
+  idToken = null;
+  expiresAt = 0;
+  try { sessionStorage.removeItem(sessionKey); } catch { /* Storage may be unavailable. */ }
+}
+
+function restoreSavedLogin() {
+  if (idToken && Date.now() < expiresAt) return true;
+  try {
+    const raw = sessionStorage.getItem(sessionKey);
+    if (!raw) return false;
+    const saved: unknown = JSON.parse(raw);
+    if (typeof saved !== "object" || saved === null ||
+      typeof (saved as { idToken?: unknown }).idToken !== "string" ||
+      typeof (saved as { expiresAt?: unknown }).expiresAt !== "number" ||
+      Date.now() >= (saved as { expiresAt: number }).expiresAt) {
+      clearSavedLogin();
+      return false;
+    }
+    idToken = (saved as { idToken: string }).idToken;
+    expiresAt = (saved as { expiresAt: number }).expiresAt;
+    return true;
+  } catch {
+    clearSavedLogin();
+    return false;
+  }
+}
+
+function saveLogin(token: string, expiresIn: number) {
+  idToken = token;
+  expiresAt = Date.now() + expiresIn * 1000;
+  try { sessionStorage.setItem(sessionKey, JSON.stringify({ idToken, expiresAt })); } catch { /* In-memory auth still works. */ }
+}
+
 export function authHeaders(): Record<string, string> {
-  return idToken && Date.now() < expiresAt ? { Authorization: `Bearer ${idToken}` } : {};
+  return restoreSavedLogin() && idToken ? { Authorization: `Bearer ${idToken}` } : {};
 }
 const domain = process.env.NEXT_PUBLIC_AUTH_DOMAIN ?? "";
 const clientId = process.env.NEXT_PUBLIC_AUTH_CLIENT_ID ?? "";
@@ -42,11 +79,10 @@ async function finish() {
   if (!response.ok) throw new Error("로그인을 완료하지 못했어요.");
   const result = await response.json();
   if (typeof result.idToken !== "string" || typeof result.expiresIn !== "number") throw new Error("로그인 응답을 확인할 수 없어요.");
-  idToken = result.idToken;
-  expiresAt = Date.now() + result.expiresIn * 1000;
+  saveLogin(result.idToken, result.expiresIn);
 }
 export function logout() {
-  idToken = null; expiresAt = 0;
+  clearSavedLogin();
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination
   location.assign(`${domain}/logout?${new URLSearchParams({ client_id: clientId, logout_uri: redirectUri })}`);
 }
