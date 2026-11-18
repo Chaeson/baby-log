@@ -109,11 +109,11 @@ export type Timeline = { familyId: string; from: string; to: string; events: Tim
 export const loadTimeline = (familyId: string, from: string, to: string, signal?: AbortSignal) =>
   request<Timeline>(`/families/${encodeURIComponent(familyId)}/events?${new URLSearchParams({ from, to })}`, { signal });
 
-export type DailyInsight = { date: string; feedingTotalMl: number; feedingCount: number; sleepMinutes: number; peeCount: number; poopCount: number };
+export type DailyInsight = { date: string; ageDays: number | null; feedingTotalMl: number; feedingCount: number; sleepMinutes: number; daySleepMinutes: number; nightSleepMinutes: number; peeCount: number; poopCount: number };
 export type ChildInsight = {
   childId: string; name: string; birthOrder: number; recordedDays: number;
   averageDailyFeedingMl: number; averageFeedingMl: number | null; minFeedingMl: number | null; maxFeedingMl: number | null;
-  averageFeedingIntervalMinutes: number | null; averageDailySleepMinutes: number; longestSleepMinutes: number | null;
+  averageFeedingIntervalMinutes: number | null; averageDailySleepMinutes: number; averageDailyDaySleepMinutes: number; averageDailyNightSleepMinutes: number; longestSleepMinutes: number | null;
   averageDailyPeeCount: number; averageDailyPoopCount: number; days: DailyInsight[];
 };
 export type Insights = { from: string; to: string; generatedAt: string; children: ChildInsight[] };

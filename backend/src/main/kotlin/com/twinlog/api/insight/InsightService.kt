@@ -13,13 +13,17 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 data class DailyInsight(
     val date: LocalDate,
+    val ageDays: Long?,
     val feedingTotalMl: Int,
     val feedingCount: Int,
     val sleepMinutes: Long,
+    val daySleepMinutes: Long,
+    val nightSleepMinutes: Long,
     val peeCount: Int,
     val poopCount: Int,
 )
@@ -35,6 +39,8 @@ data class ChildInsight(
     val maxFeedingMl: Int?,
     val averageFeedingIntervalMinutes: Double?,
     val averageDailySleepMinutes: Double,
+    val averageDailyDaySleepMinutes: Double,
+    val averageDailyNightSleepMinutes: Double,
     val longestSleepMinutes: Long?,
     val averageDailyPeeCount: Double,
     val averageDailyPoopCount: Double,
@@ -81,9 +87,16 @@ class InsightService(
                 val end = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), now)
                 val records = childEvents.filter { it.occurredAt.atZone(zone).toLocalDate() == date }
                 val dayFeedings = records.filter { it.eventType == TimelineEventType.FEEDING }
+                val sleepMinutes = sleeps.sumOf { overlapMinutes(it.occurredAt, it.endedAt ?: now, start, end) }
+                val nightSleepMinutes = sleeps.sumOf { sleep ->
+                    val sleepEnd = sleep.endedAt ?: now
+                    overlapMinutes(sleep.occurredAt, sleepEnd, start, minOf(date.atTime(7, 0).atZone(zone).toInstant(), end)) +
+                        overlapMinutes(sleep.occurredAt, sleepEnd, date.atTime(19, 0).atZone(zone).toInstant(), end)
+                }.coerceAtMost(sleepMinutes)
                 DailyInsight(
-                    date, dayFeedings.sumOf { it.amountMl ?: 0 }, dayFeedings.size,
-                    sleeps.sumOf { overlapMinutes(it.occurredAt, it.endedAt ?: now, start, end) },
+                    date, child.birthDate?.takeUnless(date::isBefore)?.let { ChronoUnit.DAYS.between(it, date) + 1 },
+                    dayFeedings.sumOf { it.amountMl ?: 0 }, dayFeedings.size,
+                    sleepMinutes, sleepMinutes - nightSleepMinutes, nightSleepMinutes,
                     records.count { it.diaperType == DiaperType.PEE || it.diaperType == DiaperType.BOTH },
                     records.count { it.diaperType == DiaperType.POOP || it.diaperType == DiaperType.BOTH },
                 )
@@ -97,6 +110,8 @@ class InsightService(
                 amounts.takeIf { it.isNotEmpty() }?.average(), amounts.minOrNull(), amounts.maxOrNull(),
                 intervals.takeIf { it.isNotEmpty() }?.average(),
                 daily.sumOf { it.sleepMinutes }.toDouble() / days,
+                daily.sumOf { it.daySleepMinutes }.toDouble() / days,
+                daily.sumOf { it.nightSleepMinutes }.toDouble() / days,
                 sleeps.maxOfOrNull { overlapMinutes(it.occurredAt, it.endedAt ?: now, fromInstant, now) },
                 daily.sumOf { it.peeCount }.toDouble() / days,
                 daily.sumOf { it.poopCount }.toDouble() / days,

@@ -68,12 +68,18 @@ export function AdditionalRecords({ familyId, childSummaries, from, to }: {
       const value = String(values.get(name) ?? "");
       return value ? Number(value) : undefined;
     };
+    const weightKg = optionalNumber("weightKg");
+    const heightCm = optionalNumber("heightCm");
+    const headCircumferenceCm = optionalNumber("headCircumferenceCm");
+    if (weightKg == null && heightCm == null && headCircumferenceCm == null) {
+      setMessage("몸무게, 키, 머리둘레 중 하나 이상 입력해 주세요.");
+      return;
+    }
     saving.current = true; setBusy(true); setMessage(null);
     try {
       await request(`/families/${familyId}/growth-measurements`, {
         method: "POST", body: JSON.stringify({
-          childId, measuredOn: values.get("measuredOn"), weightKg: optionalNumber("weightKg"),
-          heightCm: optionalNumber("heightCm"), headCircumferenceCm: optionalNumber("headCircumferenceCm"),
+          childId, measuredOn: values.get("measuredOn"), weightKg, heightCm, headCircumferenceCm,
         }),
       });
       setGrowthRevision((value) => value + 1); setMessage("성장 기록을 저장했어요.");
