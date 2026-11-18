@@ -6,7 +6,8 @@ afterEach(() => vi.unstubAllGlobals());
 describe("care API boundary", () => {
   it("maps server totals and open sleep ID without mock fallback", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ id: "family", name: "가족" }))
-      .mockResolvedValueOnce(Response.json({ familyId: "family", date: "2026-09-07", generatedAt: "2026-09-07T12:00:00Z", children: [{ childId: "child", name: "첫째", birthOrder: 1, feedingTotalMl: 120, feedingCount: 1, peeCount: 0, poopCount: 0, sleepMinutes: 30, currentState: { lastFeeding: null, lastPeeAt: null, lastPoopAt: null, sleep: { status: "SLEEPING", since: "2026-09-07T11:30:00Z", eventId: "sleep" } } }] }));
+      .mockResolvedValueOnce(Response.json({ familyId: "family", date: "2026-09-07", generatedAt: "2026-09-07T12:00:00Z", children: [{ childId: "child", name: "첫째", birthOrder: 1, feedingTotalMl: 120, feedingCount: 1, peeCount: 0, poopCount: 0, sleepMinutes: 30, currentState: { lastFeeding: null, lastPeeAt: null, lastPoopAt: null, sleep: { status: "SLEEPING", since: "2026-09-07T11:30:00Z", eventId: "sleep" } } }] }))
+      .mockResolvedValueOnce(Response.json({ activeCan: null }));
     vi.stubGlobal("fetch", fetcher);
     const result = await loadWorkspace("family");
     expect(result.dashboard.children[0].feeding.totalMl).toBe(120);

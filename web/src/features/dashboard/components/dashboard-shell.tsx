@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CalendarDays, Mic } from "lucide-react";
 import type { DashboardSnapshot, DiaperKind } from "@/lib/dashboard";
-import type { CareCommand } from "@/lib/api";
+import type { CareCommand, FormulaInventory } from "@/lib/api";
 import { formatKoreanDate } from "@/lib/dashboard";
 import { ChildCard } from "./child-card";
 import { ComparisonTable } from "./comparison-table";
@@ -17,9 +17,10 @@ type DashboardShellProps = {
   initialData: DashboardSnapshot;
   onRecord: (command: CareCommand) => Promise<unknown>;
   onRefresh: () => Promise<void>;
+  formulaInventory?: FormulaInventory;
 };
 
-export function DashboardShell({ initialData, onRecord, onRefresh, familyId }: DashboardShellProps) {
+export function DashboardShell({ initialData, onRecord, onRefresh, familyId, formulaInventory }: DashboardShellProps) {
   const children = initialData.children;
   const [feedingChildId, setFeedingChildId] = useState<string | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -101,8 +102,8 @@ export function DashboardShell({ initialData, onRecord, onRefresh, familyId }: D
     } finally { mutationRef.current = false; setPending(false); }
   }
 
-  function recordFeeding(amountMl: number) {
-    if (feedingChild) void save({ type: "FEEDING", childId: feedingChild.childId, amountMl },
+  function recordFeeding(amountMl: number, burped?: boolean, memo?: string) {
+    if (feedingChild) void save({ type: "FEEDING", childId: feedingChild.childId, amountMl, burped, memo },
       `${feedingChild.name} 분유 ${amountMl}ml를 기록했어요`);
   }
 
@@ -168,6 +169,23 @@ export function DashboardShell({ initialData, onRecord, onRefresh, familyId }: D
               summaries={children}
               referenceAt={new Date(clockNow).toISOString()}
             />
+          </div>
+        </section>
+
+        <section className="reveal mt-5" aria-labelledby="formula-inventory-title">
+          <div className="panel">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-extrabold tracking-[0.14em] text-sage-deep">FORMULA CAN</p>
+                <h2 id="formula-inventory-title" className="mt-1 text-lg font-extrabold">분유 캔 예상 잔량</h2>
+              </div>
+              {formulaInventory?.activeCan && <strong className="text-2xl tabular-nums">{formulaInventory.activeCan.estimatedRemainingG.toLocaleString()}g</strong>}
+            </div>
+            {formulaInventory?.activeCan ? <div className="mt-3 flex justify-between gap-4 text-sm text-ink-muted">
+              <span>{formulaInventory.activeCan.product.name}</span>
+              <span>오늘 약 {formulaInventory.activeCan.todayEstimatedUsedG.toLocaleString()}g 사용</span>
+            </div> : <p className="mt-3 text-sm text-ink-muted">설정에서 분유 제품과 새 캔을 등록하면 수유 기록을 기준으로 자동 계산해요.</p>}
+            <p className="mt-2 text-xs text-ink-muted">조유 비율에 따른 추정값이며 실제 잔량과 차이가 날 수 있어요.</p>
           </div>
         </section>
 

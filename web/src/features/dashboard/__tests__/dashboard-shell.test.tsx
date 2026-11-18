@@ -28,8 +28,9 @@ describe("DashboardShell API workflow", () => {
     const user = userEvent.setup();
     const view = mount();
     await user.click(screen.getByRole("button", { name: "첫째 분유 기록" }));
-    await user.click(screen.getByRole("button", { name: "120ml 기록" }));
-    expect(onRecord).toHaveBeenCalledWith({ type: "FEEDING", childId: "child-a", amountMl: 120 });
+    await user.click(screen.getByRole("button", { name: "120ml 선택" }));
+    await user.click(screen.getByRole("button", { name: "기록하기" }));
+    expect(onRecord).toHaveBeenCalledWith({ type: "FEEDING", childId: "child-a", amountMl: 120, burped: undefined, memo: undefined });
     expect(onRefresh).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("row", { name: "분유 620ml 580ml" })).toBeInTheDocument();
     const refreshed = structuredClone(mockDashboard);
@@ -46,7 +47,7 @@ describe("DashboardShell API workflow", () => {
     expect(screen.getByRole("button", { name: "기록하기" })).toBeDisabled();
     await user.type(screen.getByRole("textbox", { name: "직접 분유량 입력" }), "110");
     await user.click(screen.getByRole("button", { name: "기록하기" }));
-    expect(onRecord).toHaveBeenCalledWith({ type: "FEEDING", childId: "child-b", amountMl: 110 });
+    expect(onRecord).toHaveBeenCalledWith({ type: "FEEDING", childId: "child-b", amountMl: 110, burped: undefined, memo: undefined });
   });
 
   it("records optional burp status and memo with formula feeding", async () => {

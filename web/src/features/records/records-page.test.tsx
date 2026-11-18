@@ -8,9 +8,10 @@ vi.mock("@/lib/api", () => ({ loadTimeline: vi.fn(), loadHealthRecords: vi.fn(),
 const event = (id: string, childId: string, type: TimelineEvent["eventType"], diaperType: TimelineEvent["diaperType"] = null): TimelineEvent => ({ id, childId, childName: childId === "a" ? "첫째" : "둘째", eventType: type, diaperType, occurredAt: "2026-09-07T05:00:00Z", amountMl: type === "FEEDING" ? 120 : null, startedAt: null, endedAt: null, memo: null, burped: null });
 describe("date timeline", () => {
   beforeEach(() => {
-    vi.mocked(loadHealthRecords).mockResolvedValue({ familyId: "family", from: "", to: "", records: [] });
-    vi.mocked(loadGrowthHistory).mockResolvedValue({ familyId: "family", childId: "a", measurements: [] });
-    vi.mocked(request).mockResolvedValue({});
+    vi.mocked(loadTimeline).mockReset();
+    vi.mocked(loadHealthRecords).mockReset().mockResolvedValue({ familyId: "family", from: "", to: "", records: [] });
+    vi.mocked(loadGrowthHistory).mockReset().mockResolvedValue({ familyId: "family", childId: "a", measurements: [] });
+    vi.mocked(request).mockReset().mockResolvedValue({});
   });
   it("includes BOTH in both diaper filters and keeps child isolation", () => {
     const events = [event("1", "a", "DIAPER", "BOTH"), event("2", "b", "DIAPER", "PEE"), event("3", "a", "FEEDING")];

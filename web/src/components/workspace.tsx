@@ -1,13 +1,14 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { ApiError, FAMILY_STORAGE_KEY, loadWorkspace, setupFamily, request, type Family } from "@/lib/api";
+import { ApiError, FAMILY_STORAGE_KEY, loadWorkspace, setupFamily, request, type Family, type FormulaInventory } from "@/lib/api";
 import { authHeaders } from "@/lib/auth";
 import type { DashboardSnapshot } from "@/lib/dashboard";
 
 type Workspace = {
   family: Family;
   dashboard: DashboardSnapshot;
+  formulaInventory: FormulaInventory;
   refresh: () => Promise<void>;
   disconnect: () => void;
 };

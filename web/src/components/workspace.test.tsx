@@ -7,7 +7,7 @@ import DashboardPage from "@/app/dashboard/page";
 import { mockDashboard } from "@/features/dashboard/mock-data";
 vi.mock("@/lib/api", async (original) => ({ ...await original<typeof import("@/lib/api")>(), loadWorkspace: vi.fn(), setupFamily: vi.fn(), request: vi.fn() }));
 const id = "12345678-1234-1234-1234-123456789012";
-const workspace = { family: { id, name: "연결된 가족" }, dashboard: mockDashboard };
+const workspace = { family: { id, name: "연결된 가족" }, dashboard: mockDashboard, formulaInventory: { activeCan: null } };
 function Consumer() {
   const { family, refresh, disconnect } = useWorkspace();
   return <><p>{family.name}</p><button onClick={() => void refresh()}>갱신</button><button onClick={disconnect}>연결 해제</button></>;
@@ -26,7 +26,8 @@ describe("family workspace", () => {
     vi.mocked(loadWorkspace).mockResolvedValue(updated);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "첫째 분유 기록" }));
-    await user.click(screen.getByRole("button", { name: "120ml 기록" }));
+    await user.click(screen.getByRole("button", { name: "120ml 선택" }));
+    await user.click(screen.getByRole("button", { name: "기록하기" }));
     expect(await screen.findByRole("row", { name: "분유 740ml 580ml" })).toBeInTheDocument();
     expect(screen.getByRole("row", { name: /마지막 분유.*120ml/ })).toBeInTheDocument();
     const latest = structuredClone(updated);

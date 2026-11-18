@@ -75,18 +75,19 @@ export function toDashboard(response: TodayResponse, familyName: string): Dashbo
 
 export async function loadWorkspace(familyId: string, signal?: AbortSignal) {
   const id = encodeURIComponent(familyId);
-  const [family, today] = await Promise.all([
+  const [family, today, formulaInventory] = await Promise.all([
     request<Family>(`/families/${id}`, { signal }),
     request<TodayResponse>(`/families/${id}/dashboard/today?zoneId=${ZONE_ID}`, { signal }),
+    loadFormulaInventory(familyId, signal),
   ]);
-  return { family, dashboard: toDashboard(today, family.name) };
+  return { family, dashboard: toDashboard(today, family.name), formulaInventory };
 }
 
 export const setupFamily = (name: string, children: ChildInput[]) =>
   request<{ family: Family; children: Child[] }>("/families/setup", { method: "POST", body: JSON.stringify({ name, children }) });
 
 export type CareCommand =
-  | { type: "FEEDING"; childId: string; amountMl: number }
+  | { type: "FEEDING"; childId: string; amountMl: number; burped?: boolean; memo?: string }
   | { type: "DIAPER"; childId: string; diaperType: "PEE" | "POOP" | "BOTH" }
   | { type: "SLEEP_START"; childId: string }
   | { type: "SLEEP_END"; sleepId: string };
@@ -102,7 +103,7 @@ export type TimelineEvent = {
   id: string; childId: string; childName: string;
   eventType: "FEEDING" | "DIAPER" | "SLEEP";
   occurredAt: string; startedAt: string | null; endedAt: string | null;
-  amountMl: number | null; diaperType: "PEE" | "POOP" | "BOTH" | null; memo: string | null;
+  amountMl: number | null; diaperType: "PEE" | "POOP" | "BOTH" | null; memo: string | null; burped: boolean | null;
 };
 export type Timeline = { familyId: string; from: string; to: string; events: TimelineEvent[] };
 export const loadTimeline = (familyId: string, from: string, to: string, signal?: AbortSignal) =>
@@ -118,3 +119,31 @@ export type ChildInsight = {
 export type Insights = { from: string; to: string; generatedAt: string; children: ChildInsight[] };
 export const loadInsights = (familyId: string, days: number, signal?: AbortSignal) =>
   request<Insights>(`/families/${encodeURIComponent(familyId)}/insights?${new URLSearchParams({ days: String(days), zoneId: ZONE_ID })}`, { signal });
+
+export type FormulaProduct = {
+  id: string; name: string; canWeightG: number; scoopWeightG: number; waterMlPerScoop: number;
+};
+export type FormulaCan = {
+  id: string; product: FormulaProduct; startedAt: string; startingWeightG: number;
+  estimatedUsedG: number; estimatedRemainingG: number; todayEstimatedUsedG: number;
+};
+export type FormulaInventory = { activeCan: FormulaCan | null };
+export const loadFormulaInventory = (familyId: string, signal?: AbortSignal) =>
+  request<FormulaInventory>(`/families/${encodeURIComponent(familyId)}/formula-inventory?zoneId=${ZONE_ID}`, { signal });
+
+export type HealthRecord = {
+  id: string; childId: string; childName: string; type: "TEMPERATURE" | "MEDICATION" | "SYMPTOM";
+  occurredAt: string; temperatureC?: number | null; site?: string | null; name?: string | null;
+  dose?: number | null; doseUnit?: string | null; category?: string | null; memo?: string | null;
+};
+export type HealthHistory = { familyId: string; from: string; to: string; records: HealthRecord[] };
+export const loadHealthRecords = (familyId: string, from: string, to: string, signal?: AbortSignal) =>
+  request<HealthHistory>(`/families/${encodeURIComponent(familyId)}/health-records?${new URLSearchParams({ from, to })}`, { signal });
+
+export type GrowthMeasurement = {
+  id: string; childId: string; childName: string; measuredOn: string; ageDays: number | null;
+  weightKg?: number | null; heightCm?: number | null; headCircumferenceCm?: number | null;
+};
+export type GrowthHistory = { familyId: string; childId: string; measurements: GrowthMeasurement[] };
+export const loadGrowthHistory = (familyId: string, childId: string, signal?: AbortSignal) =>
+  request<GrowthHistory>(`/families/${encodeURIComponent(familyId)}/growth-measurements?${new URLSearchParams({ childId })}`, { signal });

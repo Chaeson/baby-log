@@ -6,7 +6,7 @@ import { request, type CareCommand } from "@/lib/api";
 import type { Candidate } from "@/features/dashboard/components/voice-record-form";
 
 export default function DashboardPage() {
-  const { family, dashboard, refresh } = useWorkspace();
+  const { family, dashboard, formulaInventory, refresh } = useWorkspace();
   async function record(command: CareCommand) {
     let events: Candidate[];
     if (command.type === "SLEEP_END") {
@@ -18,5 +18,5 @@ export default function DashboardPage() {
     } else events = [command];
     return request(`/families/${family.id}/care-batches`, { method: "POST", body: JSON.stringify({ requestId: crypto.randomUUID(), events }) });
   }
-  return <DashboardShell familyId={family.id} initialData={dashboard} onRecord={record} onRefresh={refresh} />;
+  return <DashboardShell familyId={family.id} initialData={dashboard} formulaInventory={formulaInventory} onRecord={record} onRefresh={refresh} />;
 }

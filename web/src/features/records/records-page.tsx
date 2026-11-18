@@ -5,6 +5,7 @@ import { useWorkspace } from "@/components/workspace";
 import { loadTimeline, type TimelineEvent } from "@/lib/api";
 import { dateRange, recordTime, seoulDate, shiftDate } from "@/lib/dates";
 import { useRemote } from "@/lib/use-remote";
+import { AdditionalRecords } from "./additional-records";
 
 export type EventFilter = "ALL" | "FEEDING" | "SLEEP" | "PEE" | "POOP";
 export function filterEvents(events: TimelineEvent[], childId: string, type: EventFilter) {
@@ -45,6 +46,7 @@ export function RecordsPage() {
       </div>
       <p className="text-sm text-ink-muted">{shiftDate(date, 1 - days)} ~ {date} · 서울 시간 · {events.length}개 기록</p>
     </section>
+    <AdditionalRecords familyId={family.id} childSummaries={dashboard.children} from={range.from} to={range.to} />
     {loading && <p role="status" className="panel">기록을 불러오고 있어요…</p>}
     {error && <p role="alert" className="panel text-accent-deep">{error}</p>}
     {!loading && !error && events.length === 0 && <p className="panel text-ink-muted">선택한 기간과 조건에 기록이 없어요.</p>}
@@ -54,6 +56,7 @@ export function RecordsPage() {
         <div className="w-1 shrink-0 rounded-full bg-sage" aria-hidden="true" />
         <div><p className="font-bold">{event.childName} · {event.eventType === "FEEDING" ? `분유 ${event.amountMl}ml` : event.eventType === "SLEEP" ? "수면" : event.diaperType === "BOTH" ? "소변 · 대변" : event.diaperType === "PEE" ? "소변" : "대변"}</p>
           <p className="mt-1 text-sm text-ink-muted"><time dateTime={event.occurredAt}>{recordTime(event.occurredAt)}</time>{event.eventType === "SLEEP" && ` ~ ${event.endedAt ? recordTime(event.endedAt) : "수면 중"}`}</p>
+          {event.eventType === "FEEDING" && event.burped != null && <p className="mt-2 text-sm">트림 {event.burped ? "완료" : "미완료"}</p>}
           {event.memo && <p className="mt-2 whitespace-pre-wrap text-sm">{event.memo}</p>}
         </div>
       </li>)}</ol>
