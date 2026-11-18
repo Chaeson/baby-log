@@ -1,6 +1,31 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-beforeEach(() => { vi.resetModules(); sessionStorage.clear(); history.replaceState(null, "", "/dashboard"); });
+beforeEach(() => {
+  vi.resetModules();
+  vi.stubEnv("NEXT_PUBLIC_AUTH_DOMAIN", "https://auth.example.com");
+  vi.stubEnv("NEXT_PUBLIC_AUTH_CLIENT_ID", "client-id");
+  vi.stubEnv("NEXT_PUBLIC_AUTH_REDIRECT_URI", "https://app.example.com/dashboard");
+  sessionStorage.clear();
+  history.replaceState(null, "", "/dashboard");
+});
+
+it("prepares a normal HTTPS login link without navigating", async () => {
+  const { prepareLoginUrl } = await import("./auth");
+
+  const url = new URL(await prepareLoginUrl());
+
+  expect(url.origin).toBe("https://auth.example.com");
+  expect(url.pathname).toBe("/oauth2/authorize");
+  expect(url.searchParams.get("client_id")).toBe("client-id");
+  expect(url.searchParams.get("redirect_uri")).toBe("https://app.example.com/dashboard");
+  expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+  expect(JSON.parse(sessionStorage.getItem("twinlog:oauth:pending")!)).toMatchObject({
+    verifier: expect.any(String),
+    state: url.searchParams.get("state"),
+    createdAt: expect.any(Number),
+  });
+  expect(location.href).toBe("http://localhost:3000/dashboard");
+});
 it("rejects a callback with the wrong state without sending its code", async () => {
   sessionStorage.setItem("twinlog:oauth:pending", JSON.stringify({ verifier: "secret", state: "expected", createdAt: Date.now() }));
   history.replaceState(null, "", "/dashboard?code=code&state=wrong");
