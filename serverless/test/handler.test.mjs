@@ -119,7 +119,7 @@ test("public PKCE exchange forwards only the fixed Cognito client configuration"
   let upstream;
   globalThis.fetch = async (url, init) => {
     upstream = { url, init };
-    return Response.json({ access_token: "access-token", expires_in: 3600, token_type: "Bearer" });
+    return Response.json({ access_token: "access-token", id_token: "id-token", expires_in: 3600, token_type: "Bearer" });
   };
   try {
     const result = await handler(event("POST", "/api/v1/auth/token", {
@@ -130,7 +130,7 @@ test("public PKCE exchange forwards only the fixed Cognito client configuration"
     }));
 
     assert.equal(result.statusCode, 200, result.body);
-    assert.deepEqual(JSON.parse(result.body), { accessToken: "access-token", expiresIn: 3600 });
+    assert.deepEqual(JSON.parse(result.body), { idToken: "id-token", expiresIn: 3600 });
     assert.equal(upstream.url, "https://auth.example.com/oauth2/token");
     const form = new URLSearchParams(upstream.init.body);
     assert.equal(form.get("client_id"), "client-id");

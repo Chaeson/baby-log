@@ -47,7 +47,7 @@ it("rejects an expired pending login", async () => {
 it("exchanges the callback through the TwinLog API instead of Cognito in the browser", async () => {
   sessionStorage.setItem("twinlog:oauth:pending", JSON.stringify({ verifier: "v".repeat(64), state: "expected", createdAt: Date.now() }));
   history.replaceState(null, "", "/dashboard?code=authorization-code&state=expected");
-  const fetcher = vi.fn().mockResolvedValue(Response.json({ accessToken: "access-token", expiresIn: 3600 }));
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ idToken: "id-token", expiresIn: 3600 }));
   vi.stubGlobal("fetch", fetcher);
   const { finishLogin, authHeaders } = await import("./auth");
 
@@ -57,5 +57,5 @@ it("exchanges the callback through the TwinLog API instead of Cognito in the bro
     method: "POST",
     body: JSON.stringify({ code: "authorization-code", codeVerifier: "v".repeat(64) }),
   }));
-  expect(authHeaders()).toEqual({ Authorization: "Bearer access-token" });
+  expect(authHeaders()).toEqual({ Authorization: "Bearer id-token" });
 });
