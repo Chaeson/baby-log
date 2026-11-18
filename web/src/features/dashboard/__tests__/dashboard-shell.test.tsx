@@ -49,6 +49,19 @@ describe("DashboardShell API workflow", () => {
     expect(onRecord).toHaveBeenCalledWith({ type: "FEEDING", childId: "child-b", amountMl: 110 });
   });
 
+  it("records optional burp status and memo with formula feeding", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(screen.getByRole("button", { name: "첫째 분유 기록" }));
+    await user.click(screen.getByRole("button", { name: "120ml 선택" }));
+    await user.click(screen.getByRole("radio", { name: "트림 했어요" }));
+    await user.type(screen.getByRole("textbox", { name: "분유 메모" }), "천천히 잘 먹음");
+    await user.click(screen.getByRole("button", { name: "기록하기" }));
+    expect(onRecord).toHaveBeenCalledWith({
+      type: "FEEDING", childId: "child-a", amountMl: 120, burped: true, memo: "천천히 잘 먹음",
+    });
+  });
+
   it("disables repeated taps while saving", async () => {
     const user = userEvent.setup();
     let finish!: () => void;

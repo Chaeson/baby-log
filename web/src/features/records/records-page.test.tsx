@@ -1,12 +1,17 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordsPage, filterEvents } from "./records-page";
-import { loadTimeline, type TimelineEvent } from "@/lib/api";
+import { loadGrowthHistory, loadHealthRecords, loadTimeline, request, type TimelineEvent } from "@/lib/api";
 vi.mock("@/components/workspace", () => ({ useWorkspace: () => ({ family: { id: "family" }, dashboard: { children: [{ childId: "a", name: "첫째" }, { childId: "b", name: "둘째" }] } }) }));
-vi.mock("@/lib/api", () => ({ loadTimeline: vi.fn() }));
-const event = (id: string, childId: string, type: TimelineEvent["eventType"], diaperType: TimelineEvent["diaperType"] = null): TimelineEvent => ({ id, childId, childName: childId === "a" ? "첫째" : "둘째", eventType: type, diaperType, occurredAt: "2026-09-07T05:00:00Z", amountMl: type === "FEEDING" ? 120 : null, startedAt: null, endedAt: null, memo: null });
+vi.mock("@/lib/api", () => ({ loadTimeline: vi.fn(), loadHealthRecords: vi.fn(), loadGrowthHistory: vi.fn(), request: vi.fn() }));
+const event = (id: string, childId: string, type: TimelineEvent["eventType"], diaperType: TimelineEvent["diaperType"] = null): TimelineEvent => ({ id, childId, childName: childId === "a" ? "첫째" : "둘째", eventType: type, diaperType, occurredAt: "2026-09-07T05:00:00Z", amountMl: type === "FEEDING" ? 120 : null, startedAt: null, endedAt: null, memo: null, burped: null });
 describe("date timeline", () => {
+  beforeEach(() => {
+    vi.mocked(loadHealthRecords).mockResolvedValue({ familyId: "family", from: "", to: "", records: [] });
+    vi.mocked(loadGrowthHistory).mockResolvedValue({ familyId: "family", childId: "a", measurements: [] });
+    vi.mocked(request).mockResolvedValue({});
+  });
   it("includes BOTH in both diaper filters and keeps child isolation", () => {
     const events = [event("1", "a", "DIAPER", "BOTH"), event("2", "b", "DIAPER", "PEE"), event("3", "a", "FEEDING")];
     expect(filterEvents(events, "a", "PEE").map((e) => e.id)).toEqual(["1"]);
@@ -22,5 +27,30 @@ describe("date timeline", () => {
     expect(screen.getByText("둘째 · 대변")).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "최근 7일" }));
     await waitFor(() => expect(loadTimeline).toHaveBeenCalledTimes(2));
+  });
+
+  it("records a temperature and refreshes health history", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [] });
+    render(<RecordsPage />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "건강 기록" }));
+    await user.type(screen.getByRole("spinbutton", { name: "체온" }), "38.1");
+    await user.type(screen.getByRole("textbox", { name: "건강 메모" }), "오른쪽 귀 측정");
+    await user.click(screen.getByRole("button", { name: "체온 기록하기" }));
+    expect(request).toHaveBeenCalledWith("/families/family/health/temperatures", expect.objectContaining({
+      method: "POST",
+      body: expect.stringContaining('"temperatureC":38.1'),
+    }));
+    await waitFor(() => expect(loadHealthRecords).toHaveBeenCalledTimes(2));
+  });
+
+  it("records raw growth measurements without inventing percentiles", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [] });
+    render(<RecordsPage />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "성장 기록" }));
+    await user.type(screen.getByRole("spinbutton", { name: "몸무게" }), "7.25");
+    await user.click(screen.getByRole("button", { name: "성장 기록하기" }));
+    expect(request).toHaveBeenCalledWith("/families/family/growth-measurements", expect.objectContaining({ method: "POST" }));
   });
 });
