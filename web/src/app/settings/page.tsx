@@ -7,7 +7,7 @@ import { authHeaders, logout } from "@/lib/auth";
 import { FormulaSettings } from "./formula-settings";
 
 export default function SettingsPage() {
-  const { family, dashboard, disconnect, refresh } = useWorkspace();
+  const { family, dashboard, formulaInventory, disconnect, refresh } = useWorkspace();
   const [name, setName] = useState("");
   const [order, setOrder] = useState(dashboard.children.length + 1);
   const [busy, setBusy] = useState(false);
@@ -35,7 +35,7 @@ export default function SettingsPage() {
       <p className="text-sm text-ink-muted">이 브라우저는 가족 연결만 기억해요. 육아 기록은 서버에서 불러옵니다.</p>
       <ul className="space-y-2">{dashboard.children.map((c) => <li key={c.childId}>{c.name}{c.nickname ? ` · ${c.nickname}` : ""}</li>)}</ul>
     </section>
-    <FormulaSettings familyId={family.id} onChanged={refresh} />
+    <FormulaSettings familyId={family.id} inventory={formulaInventory} onChanged={refresh} />
     <form className="panel space-y-3" onSubmit={(e) => { e.preventDefault(); void addChild(); }}>
       <h2 className="font-bold">아이 추가</h2>
       <label className="block">이름<input className="field mt-2" required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} /></label>

@@ -76,6 +76,7 @@ tasks.register<Test>("postgresTest") {
         includeTestsMatching("com.twinlog.api.integration.MvpFlowIntegrationTest")
         includeTestsMatching("com.twinlog.api.integration.EventTimelineApiIntegrationTest")
         includeTestsMatching("com.twinlog.api.integration.CareBatchIntegrationTest")
+        includeTestsMatching("com.twinlog.api.integration.NextScopeIntegrationTest")
     }
     // The external database can change without Gradle inputs changing.
     outputs.upToDateWhen { false }

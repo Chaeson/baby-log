@@ -165,6 +165,16 @@ class FormulaInventoryService(
     }
 
     @Transactional
+    fun close(familyId: UUID, canId: UUID) {
+        access.requireMember(familyId)
+        families.findForUpdate(familyId) ?: throw ResourceNotFoundException("Family not found")
+        val canEntity = cans.findForUpdate(canId)
+            ?.takeIf { it.family.id == familyId && it.closedAt == null }
+            ?: throw ResourceNotFoundException("Active formula can not found")
+        canEntity.closedAt = clock.instant()
+    }
+
+    @Transactional
     fun usageForFeeding(familyId: UUID, amountMl: Int): FormulaUsage? {
         families.findForUpdate(familyId) ?: throw ResourceNotFoundException("Family not found")
         val canEntity = cans.findActiveForUpdate(familyId) ?: return null
@@ -216,4 +226,7 @@ class FormulaInventoryController(private val service: FormulaInventoryService) {
         @PathVariable familyId: UUID, @PathVariable canId: UUID,
         @Valid @RequestBody body: AdjustFormulaCanRequest,
     ) = service.adjust(familyId, canId, body)
+
+    @PostMapping("/formula-cans/{canId}/close") @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun close(@PathVariable familyId: UUID, @PathVariable canId: UUID) = service.close(familyId, canId)
 }
