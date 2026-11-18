@@ -152,6 +152,10 @@ class NextScopeIntegrationTest(
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.measurements.length()").value(1))
             .andExpect(jsonPath("$.measurements[0].heightCm").value(68.5))
+
+        mvc.perform(get("/api/v1/families/$familyId/insights").queryParam("days", "1"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.children[0].days[0].ageDays").value(243))
     }
 
     private fun setupFamily(): SetupIds {
