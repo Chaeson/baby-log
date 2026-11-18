@@ -5,6 +5,7 @@ beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_AUTH_DOMAIN", "https://auth.example.com");
   vi.stubEnv("NEXT_PUBLIC_AUTH_CLIENT_ID", "client-id");
   vi.stubEnv("NEXT_PUBLIC_AUTH_REDIRECT_URI", "https://app.example.com/dashboard");
+  vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "https://api.example.com");
   sessionStorage.clear();
   history.replaceState(null, "", "/dashboard");
 });
@@ -41,4 +42,20 @@ it("rejects an expired pending login", async () => {
   history.replaceState(null, "", "/dashboard?code=code&state=state");
   const { finishLogin } = await import("./auth");
   await expect(finishLogin()).rejects.toThrow("로그인을 다시 시작");
+});
+
+it("exchanges the callback through the TwinLog API instead of Cognito in the browser", async () => {
+  sessionStorage.setItem("twinlog:oauth:pending", JSON.stringify({ verifier: "v".repeat(64), state: "expected", createdAt: Date.now() }));
+  history.replaceState(null, "", "/dashboard?code=authorization-code&state=expected");
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ accessToken: "access-token", expiresIn: 3600 }));
+  vi.stubGlobal("fetch", fetcher);
+  const { finishLogin, authHeaders } = await import("./auth");
+
+  await finishLogin();
+
+  expect(fetcher).toHaveBeenCalledWith("https://api.example.com/api/v1/auth/token", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ code: "authorization-code", codeVerifier: "v".repeat(64) }),
+  }));
+  expect(authHeaders()).toEqual({ Authorization: "Bearer access-token" });
 });
