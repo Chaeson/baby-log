@@ -10,15 +10,13 @@ const redirectUri = process.env.NEXT_PUBLIC_AUTH_REDIRECT_URI ?? "";
 const key = "twinlog:oauth:pending";
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-export async function login() {
+export async function prepareLoginUrl() {
   if (!domain.startsWith("https://") || !clientId || !redirectUri) throw new Error("로그인 연결 설정이 필요합니다.");
   const verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
   const state = encode(crypto.getRandomValues(new Uint8Array(32)));
   sessionStorage.setItem(key, JSON.stringify({ verifier, state, createdAt: Date.now() }));
   const challenge = encode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  // External Cognito navigation must leave the Next.js router.
-  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-  location.assign(`${domain}/oauth2/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: "code", scope: "openid email", state, code_challenge: challenge, code_challenge_method: "S256" })}`);
+  return `${domain}/oauth2/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: "code", scope: "openid email", state, code_challenge: challenge, code_challenge_method: "S256" })}`;
 }
 
 let callbackPromise: Promise<void> | null = null;
