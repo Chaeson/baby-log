@@ -1,7 +1,9 @@
 import type { ChildAccent, DashboardSnapshot } from "./dashboard";
 import { authHeaders } from "./auth";
 
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080").replace(/\/$/, "");
+// Browsers use a same-origin Next.js rewrite locally. This avoids local-port blocking
+// in embedded/mobile browsers while production may still provide an absolute API URL.
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "/backend").replace(/\/$/, "");
 export const FAMILY_STORAGE_KEY = "twinlog:family:v1";
 export const ZONE_ID = "Asia/Seoul";
 
