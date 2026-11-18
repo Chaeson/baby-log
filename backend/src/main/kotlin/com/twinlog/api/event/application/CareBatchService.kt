@@ -18,7 +18,13 @@ import java.time.Instant
 import java.util.UUID
 
 enum class CareType { FEEDING, PEE, POOP, SLEEP_START, SLEEP_END }
-data class CareCandidate(val childId: UUID, val type: CareType, val amountMl: Int? = null)
+data class CareCandidate(
+    val childId: UUID,
+    val type: CareType,
+    val amountMl: Int? = null,
+    val burped: Boolean? = null,
+    @field:Size(max = 1000) val memo: String? = null,
+)
 data class CareBatchRequest(val requestId: UUID, @field:Size(min = 1, max = 16) val events: List<CareCandidate>)
 @Entity
 @Table(name = "care_batches")
@@ -40,7 +46,7 @@ class CareBatchService(
     fun save(familyId: UUID, request: CareBatchRequest): Map<String, Any> {
         val children = familyService.getChildren(familyId).map { it.id }.toSet()
         families.findForUpdate(familyId) ?: throw ResourceNotFoundException("Family not found")
-        val hash = sha256(request.events.joinToString(";") { "${it.childId}:${it.type}:${it.amountMl}" })
+        val hash = sha256(request.events.joinToString(";") { "${it.childId}:${it.type}:${it.amountMl}:${it.burped}:${it.memo}" })
         val existing = batches.findById(request.requestId).orElse(null)
         if (existing != null) {
             if (existing.familyId != familyId || existing.requestHash != hash) throw DomainConflictException("Request ID already used")
@@ -50,10 +56,13 @@ class CareBatchService(
             if (it.childId !in children) throw InvalidRequestException("Child is not in this family")
             if (it.type == CareType.FEEDING && it.amountMl !in 1..2000) throw InvalidRequestException("분유량을 확인해 주세요")
             if (it.type != CareType.FEEDING && it.amountMl != null) throw InvalidRequestException("Unexpected amount")
+            if (it.type != CareType.FEEDING && it.burped != null) throw InvalidRequestException("Unexpected burp status")
         }
         request.events.forEach {
             when (it.type) {
-                CareType.FEEDING -> events.recordFeeding(RecordFeedingRequest(it.childId, requireNotNull(it.amountMl)))
+                CareType.FEEDING -> events.recordFeeding(RecordFeedingRequest(
+                    it.childId, requireNotNull(it.amountMl), memo = it.memo, burped = it.burped,
+                ))
                 CareType.PEE, CareType.POOP -> events.recordDiaper(RecordDiaperRequest(it.childId, if (it.type == CareType.PEE) DiaperType.PEE else DiaperType.POOP))
                 CareType.SLEEP_START -> events.startSleep(StartSleepRequest(it.childId))
                 CareType.SLEEP_END -> {

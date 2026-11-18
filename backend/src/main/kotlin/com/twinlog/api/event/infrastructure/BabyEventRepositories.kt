@@ -10,9 +10,25 @@ import jakarta.persistence.LockModeType
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
 import java.time.Instant
+import java.math.BigDecimal
 import java.util.UUID
 
 interface FeedingEventJpaRepository : JpaRepository<FeedingEventEntity, UUID> {
+    @Query("select sum(e.estimatedPowderUsedG) from FeedingEventEntity e where e.formulaCan.id = :canId")
+    fun sumPowderUsedForCan(@Param("canId") canId: UUID): BigDecimal?
+
+    @Query(
+        """
+        select sum(e.estimatedPowderUsedG) from FeedingEventEntity e
+        where e.formulaCan.id = :canId and e.occurredAt >= :from and e.occurredAt < :to
+        """,
+    )
+    fun sumPowderUsedForCanBetween(
+        @Param("canId") canId: UUID,
+        @Param("from") from: Instant,
+        @Param("to") to: Instant,
+    ): BigDecimal?
+
     @Query(
         """
         select e from FeedingEventEntity e join fetch e.child c

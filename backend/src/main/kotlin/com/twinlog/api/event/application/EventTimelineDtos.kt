@@ -26,6 +26,7 @@ data class TimelineEventResponse(
     val startedAt: Instant? = null,
     val endedAt: Instant? = null,
     val amountMl: Int? = null,
+    val burped: Boolean? = null,
     val diaperType: DiaperType? = null,
     val memo: String? = null,
 )

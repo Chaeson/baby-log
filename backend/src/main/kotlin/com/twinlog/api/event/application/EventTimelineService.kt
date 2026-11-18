@@ -49,6 +49,7 @@ class EventTimelineService(
                                 eventType = TimelineEventType.FEEDING,
                                 occurredAt = it.occurredAt,
                                 amountMl = it.amountMl,
+                                burped = it.burped,
                                 memo = it.memo,
                             )
                         },

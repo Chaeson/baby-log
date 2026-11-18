@@ -1,6 +1,7 @@
 package com.twinlog.api.event.domain
 
 import com.twinlog.api.family.domain.ChildEntity
+import com.twinlog.api.formula.FormulaCanEntity
 import jakarta.persistence.Column
 import jakarta.persistence.DiscriminatorColumn
 import jakarta.persistence.DiscriminatorType
@@ -20,6 +21,7 @@ import jakarta.persistence.PreUpdate
 import jakarta.persistence.PrimaryKeyJoinColumn
 import jakarta.persistence.Table
 import java.time.Instant
+import java.math.BigDecimal
 import java.util.UUID
 
 @Entity
@@ -59,6 +61,13 @@ class FeedingEventEntity(
     occurredAt: Instant,
     @Column(name = "amount_ml", nullable = false)
     val amountMl: Int,
+    @Column(name = "burped")
+    val burped: Boolean? = null,
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "formula_can_id")
+    val formulaCan: FormulaCanEntity? = null,
+    @Column(name = "estimated_powder_used_g", precision = 10, scale = 3)
+    val estimatedPowderUsedG: BigDecimal? = null,
     memo: String? = null,
     createdByUserId: UUID? = null,
     createdAt: Instant,
@@ -126,4 +135,3 @@ class SleepEventEntity(
         updatedAt = at
     }
 }
-

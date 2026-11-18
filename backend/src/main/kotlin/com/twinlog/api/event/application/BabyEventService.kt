@@ -22,16 +22,22 @@ class BabyEventService(
     private val feedingRepository: FeedingEventJpaRepository,
     private val diaperRepository: DiaperEventJpaRepository,
     private val sleepRepository: SleepEventJpaRepository,
+    private val formulaInventory: com.twinlog.api.formula.FormulaInventoryService,
     private val clock: Clock,
 ) {
     @Transactional
     fun recordFeeding(request: RecordFeedingRequest): FeedingResponse {
         val now = clock.instant()
+        val child = findChild(request.childId)
+        val formulaUsage = formulaInventory.usageForFeeding(requireNotNull(child.family.id), request.amountMl)
         return feedingRepository.save(
             FeedingEventEntity(
-                child = findChild(request.childId),
+                child = child,
                 occurredAt = request.occurredAt ?: now,
                 amountMl = request.amountMl,
+                burped = request.burped,
+                formulaCan = formulaUsage?.formulaCan,
+                estimatedPowderUsedG = formulaUsage?.powderUsedG,
                 memo = request.memo?.trim()?.takeIf(String::isNotEmpty),
                 createdByUserId = access.userId(),
                 createdAt = now,
