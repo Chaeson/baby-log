@@ -7,6 +7,7 @@ import { dateRange, recordTime, seoulDate, shiftDate } from "@/lib/dates";
 import { useRemote } from "@/lib/use-remote";
 import { AdditionalRecords } from "./additional-records";
 import { ManualRecordForm } from "./manual-record-form";
+import { RecordActions } from "./record-actions";
 
 export type EventFilter = "ALL" | "FEEDING" | "SLEEP" | "PEE" | "POOP";
 export function filterEvents(events: TimelineEvent[], childId: string, type: EventFilter) {
@@ -33,10 +34,11 @@ export function RecordsPage() {
     result.set(day, [...(result.get(day) ?? []), event]);
     return result;
   }, new Map<string, TimelineEvent[]>());
+  const refreshRecords = () => { setRevision((value) => value + 1); void refresh(); };
 
   return <main className="page space-y-5">
     <header className="flex items-center justify-between"><h1 className="text-3xl font-bold">기록</h1><button className="action" disabled={loading} onClick={() => setRevision(revision + 1)}>새로고침</button></header>
-    <ManualRecordForm childSummaries={dashboard.children} onSaved={() => { setRevision((value) => value + 1); void refresh(); }} />
+    <ManualRecordForm childSummaries={dashboard.children} onSaved={refreshRecords} />
     <section className="panel space-y-4" aria-label="기록 필터">
       <div className="flex flex-wrap gap-2">
         {([['오늘', 1, 0], ['어제', 1, -1], ['최근 7일', 7, 0], ['최근 30일', 30, 0]] as const).map(([label, count, offset]) => <button key={label} type="button" className="action" onClick={() => { setDate(shiftDate(seoulDate(), offset)); setDays(count); }}>{label}</button>)}
@@ -56,10 +58,11 @@ export function RecordsPage() {
       <h2 className="mb-3 font-bold">{day}</h2>
       <ol className="space-y-3">{records.map((event) => <li key={event.id} className="panel flex gap-3">
         <div className="w-1 shrink-0 rounded-full bg-sage" aria-hidden="true" />
-        <div><p className="font-bold">{event.childName} · {event.eventType === "FEEDING" ? `분유 ${event.amountMl}ml` : event.eventType === "SLEEP" ? "수면" : event.diaperType === "BOTH" ? "소변 · 대변" : event.diaperType === "PEE" ? "소변" : "대변"}</p>
+        <div className="min-w-0 flex-1"><p className="font-bold">{event.childName} · {event.eventType === "FEEDING" ? `분유 ${event.amountMl}ml` : event.eventType === "SLEEP" ? "수면" : event.diaperType === "BOTH" ? "소변 · 대변" : event.diaperType === "PEE" ? "소변" : "대변"}</p>
           <p className="mt-1 text-sm text-ink-muted"><time dateTime={event.occurredAt}>{recordTime(event.occurredAt)}</time>{event.eventType === "SLEEP" && ` ~ ${event.endedAt ? recordTime(event.endedAt) : "수면 중"}`}</p>
           {event.eventType === "FEEDING" && event.burped != null && <p className="mt-2 text-sm">트림 {event.burped ? "완료" : "미완료"}</p>}
           {event.memo && <p className="mt-2 whitespace-pre-wrap text-sm">{event.memo}</p>}
+          <RecordActions familyId={family.id} event={event} onChanged={refreshRecords} />
         </div>
       </li>)}</ol>
     </section>)}

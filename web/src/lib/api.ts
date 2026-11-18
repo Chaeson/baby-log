@@ -38,11 +38,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       };
       throw new ApiError(messages[response.status] ?? "서버에서 요청을 처리하지 못했어요. 잠시 후 다시 확인해 주세요.", response.status);
     }
+    if (response.status === 204) return undefined as T;
     return await response.json() as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
     if (init.signal?.aborted) throw error;
-    throw new ApiError(init.method === "POST"
+    throw new ApiError(["POST", "PATCH", "DELETE"].includes(init.method ?? "")
       ? "저장 결과를 확인하지 못했어요. 다시 누르기 전에 기록을 새로고침해 주세요."
       : "서버에 연결하지 못했어요. 서버 실행 상태를 확인하고 다시 시도해 주세요.", 0);
   } finally {
@@ -118,6 +119,15 @@ export type TimelineEvent = {
 export type Timeline = { familyId: string; from: string; to: string; events: TimelineEvent[] };
 export const loadTimeline = (familyId: string, from: string, to: string, signal?: AbortSignal) =>
   request<Timeline>(`/families/${encodeURIComponent(familyId)}/events?${new URLSearchParams({ from, to })}`, { signal });
+
+export type CareEventUpdate = {
+  occurredAt?: string; startedAt?: string; endedAt?: string;
+  amountMl?: number; burped?: boolean | null; diaperType?: "PEE" | "POOP" | "BOTH"; memo?: string | null;
+};
+export const updateCareEvent = (familyId: string, eventId: string, input: CareEventUpdate) =>
+  request<TimelineEvent>(`/families/${encodeURIComponent(familyId)}/events/${encodeURIComponent(eventId)}`, { method: "PATCH", body: JSON.stringify(input) });
+export const deleteCareEvent = (familyId: string, eventId: string) =>
+  request<void>(`/families/${encodeURIComponent(familyId)}/events/${encodeURIComponent(eventId)}`, { method: "DELETE" });
 
 export type DailyInsight = { date: string; ageDays: number | null; feedingTotalMl: number; feedingCount: number; sleepMinutes: number; daySleepMinutes: number; nightSleepMinutes: number; peeCount: number; poopCount: number };
 export type ChildInsight = {

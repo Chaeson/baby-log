@@ -37,7 +37,7 @@ describe("care API boundary", () => {
     expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("/families/setup"), expect.objectContaining({ method: "POST" }));
   });
   it("updates and deletes an existing family care event", async () => {
-    const fetcher = vi.fn().mockResolvedValue(Response.json({ id: "event", childId: "child" }));
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ id: "event", childId: "child" })).mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetcher);
     await updateCareEvent("family", "event", { amountMl: 130, occurredAt: "2026-09-07T01:30:00.000Z" });
     expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/families/family/events/event"), expect.objectContaining({ method: "PATCH" }));

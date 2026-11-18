@@ -92,7 +92,7 @@ Resources:
       CorsConfiguration:
         AllowOrigins: [!Ref WebAllowedOrigin]
         AllowHeaders: [authorization, content-type]
-        AllowMethods: [GET, POST, OPTIONS]
+        AllowMethods: [GET, POST, PATCH, DELETE, OPTIONS]
         MaxAge: 600
       Auth:
         DefaultAuthorizer: CognitoJwt

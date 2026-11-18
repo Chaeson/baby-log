@@ -460,6 +460,90 @@ async function familyEvents(event, familyId, from, to) {
   return items.filter((item) => item.entity === "EVENT" && (item.occurredAt < to || (item.eventType === "SLEEP" && (item.endedAt == null || item.endedAt > from))));
 }
 
+async function findFamilyEvent(event, familyId, eventId) {
+  await membership(event, familyId);
+  requireUuid(eventId, "eventId");
+  const items = await store.query(`FAMILY#${familyId}`, { prefix: "EVENT#", scanForward: false });
+  const item = items.find((candidate) => candidate.entity === "EVENT" && candidate.id === eventId);
+  if (!item) throw problem(404, "Care event not found");
+  return item;
+}
+
+async function updateFamilyEvent(event, familyId, eventId) {
+  const item = await findFamilyEvent(event, familyId, eventId);
+  const input = bodyOf(event);
+  const updatedAt = nowIso();
+  let updated;
+
+  if (item.eventType === "FEEDING") {
+    const amountMl = input.amountMl === undefined ? item.amountMl : requireNumber(input.amountMl, "amountMl", 1, 2000);
+    const occurredAt = input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : item.occurredAt;
+    if (input.burped !== undefined && input.burped !== null && typeof input.burped !== "boolean") throw problem(400, "burped is invalid");
+    updated = {
+      ...item,
+      occurredAt,
+      amountMl,
+      burped: input.burped === undefined ? item.burped ?? null : input.burped,
+      memo: input.memo === undefined ? item.memo ?? null : clampMemo(input.memo),
+      estimatedPowderUsedG: typeof item.estimatedPowderUsedG === "number" && item.amountMl > 0
+        ? Math.round(item.estimatedPowderUsedG * amountMl / item.amountMl * 1000) / 1000
+        : item.estimatedPowderUsedG ?? null,
+      updatedAt,
+    };
+  } else if (item.eventType === "DIAPER") {
+    const diaperType = input.diaperType ?? item.diaperType;
+    if (!["PEE", "POOP", "BOTH"].includes(diaperType)) throw problem(400, "diaperType is invalid");
+    updated = {
+      ...item,
+      occurredAt: input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : item.occurredAt,
+      diaperType,
+      memo: input.memo === undefined ? item.memo ?? null : clampMemo(input.memo),
+      updatedAt,
+    };
+  } else {
+    const startedAt = input.startedAt ? requireInstant(input.startedAt, "startedAt") : item.startedAt;
+    const endedAt = input.endedAt ? requireInstant(input.endedAt, "endedAt") : item.endedAt ?? null;
+    if (endedAt && endedAt <= startedAt) throw problem(400, "Sleep end must be after its start");
+    updated = {
+      ...item,
+      occurredAt: startedAt,
+      startedAt,
+      endedAt,
+      memo: input.memo === undefined ? item.memo ?? null : clampMemo(input.memo),
+      updatedAt,
+    };
+  }
+
+  const updatedSk = eventKey(updated.occurredAt, updated.id);
+  updated.sk = updatedSk;
+  const actions = [{ put: updated }];
+  if (updatedSk !== item.sk) actions.push({ delete: { Key: { pk: item.pk, sk: item.sk } } });
+
+  if (item.eventType === "SLEEP") {
+    const lookup = await store.get(`SLEEP#${item.id}`, "META");
+    if (lookup) actions.push({ put: { ...lookup, eventPk: item.pk, eventSk: updatedSk } });
+    if (updated.endedAt) {
+      if (!item.endedAt) actions.push({ delete: { Key: { pk: `CHILD#${item.childId}`, sk: "OPEN_SLEEP" }, ConditionExpression: "eventId = :eventId", ExpressionAttributeValues: { ":eventId": item.id } } });
+    } else {
+      actions.push({ put: { pk: `CHILD#${item.childId}`, sk: "OPEN_SLEEP", entity: "OPEN_SLEEP", familyId, eventId: item.id, eventPk: item.pk, eventSk: updatedSk } });
+    }
+  }
+
+  await store.transact(actions);
+  return timelineEvent(updated);
+}
+
+async function deleteFamilyEvent(event, familyId, eventId) {
+  const item = await findFamilyEvent(event, familyId, eventId);
+  const actions = [{ delete: { Key: { pk: item.pk, sk: item.sk } } }];
+  if (item.eventType === "SLEEP") {
+    const lookup = await store.get(`SLEEP#${item.id}`, "META");
+    if (lookup) actions.push({ delete: { Key: { pk: lookup.pk, sk: lookup.sk } } });
+    if (!item.endedAt) actions.push({ delete: { Key: { pk: `CHILD#${item.childId}`, sk: "OPEN_SLEEP" }, ConditionExpression: "eventId = :eventId", ExpressionAttributeValues: { ":eventId": item.id } } });
+  }
+  await store.transact(actions);
+}
+
 async function timeline(event, familyId) {
   const query = event.queryStringParameters ?? {};
   const from = requireInstant(query.from, "from");
@@ -865,6 +949,12 @@ async function route(event) {
   if (match && method === "GET") return response(200, await dashboard(event, match[1]));
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/events$/);
   if (match && method === "GET") return response(200, await timeline(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/events\/([^/]+)$/);
+  if (match && method === "PATCH") return response(200, await updateFamilyEvent(event, match[1], match[2]));
+  if (match && method === "DELETE") {
+    await deleteFamilyEvent(event, match[1], match[2]);
+    return response(204);
+  }
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/insights$/);
   if (match && method === "GET") return response(200, await insights(event, match[1]));
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/voice\/parse$/);
