@@ -8,13 +8,41 @@
   .field { @apply min-h-12 min-w-0 max-w-full w-full rounded-xl border border-line bg-surface px-3 text-base text-ink focus-visible:outline-2 focus-visible:outline-accent; }
 }
 
-/* Mobile Safari keeps a large intrinsic width for native date controls. */
-input.field[type="date"],
-input.field[type="datetime-local"] {
+/* Mobile Safari gives native date controls a wide min-content size. Keep both
+   the replaced element and its internal value inside the mobile card. */
+.native-date-shell {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  contain: inline-size;
+}
+
+input.native-date-field[type="date"],
+input.native-date-field[type="datetime-local"] {
+  -webkit-appearance: none;
+  appearance: none;
   display: block;
   inline-size: 100%;
+  width: 100%;
   min-inline-size: 0;
   max-inline-size: 100%;
+  overflow: hidden;
+}
+
+input.native-date-field::-webkit-date-and-time-value,
+input.native-date-field::-webkit-datetime-edit {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
+}
+
+input.native-date-field::-webkit-calendar-picker-indicator {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0;
 }
 
 :root {

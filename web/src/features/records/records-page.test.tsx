@@ -132,13 +132,21 @@ describe("date timeline", () => {
   it("keeps all date and time inputs shrinkable on narrow mobile screens", async () => {
     vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [] });
     render(<RecordsPage />);
-    expect(screen.getByLabelText("날짜 선택")).toHaveClass("min-w-0", "max-w-full");
+    const date = screen.getByLabelText("날짜 선택");
+    expect(date).toHaveClass("native-date-field", "min-w-0", "max-w-full");
+    expect(date.closest("label")).toHaveClass("native-date-shell", "overflow-hidden");
 
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "수기 기록 추가" }));
-    expect(screen.getByLabelText("기록 시각")).toHaveClass("min-w-0", "max-w-full");
+    const recordedAt = screen.getByLabelText("기록 시각");
+    expect(recordedAt).toHaveClass("native-date-field", "min-w-0", "max-w-full");
+    expect(recordedAt.closest("label")).toHaveClass("native-date-shell", "overflow-hidden");
     await user.selectOptions(screen.getByRole("combobox", { name: "기록 종류" }), "SLEEP");
-    expect(screen.getByLabelText("수면 시작 시각")).toHaveClass("min-w-0", "max-w-full");
-    expect(screen.getByLabelText("수면 종료 시각")).toHaveClass("min-w-0", "max-w-full");
+    const sleepStartedAt = screen.getByLabelText("수면 시작 시각");
+    const sleepEndedAt = screen.getByLabelText("수면 종료 시각");
+    expect(sleepStartedAt).toHaveClass("native-date-field", "min-w-0", "max-w-full");
+    expect(sleepEndedAt).toHaveClass("native-date-field", "min-w-0", "max-w-full");
+    expect(sleepStartedAt.closest("label")).toHaveClass("native-date-shell", "overflow-hidden");
+    expect(sleepEndedAt.closest("label")).toHaveClass("native-date-shell", "overflow-hidden");
   });
 });

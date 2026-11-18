@@ -43,7 +43,7 @@ export function RecordsPage() {
       <div className="flex flex-wrap gap-2">
         {([['오늘', 1, 0], ['어제', 1, -1], ['최근 7일', 7, 0], ['최근 30일', 30, 0]] as const).map(([label, count, offset]) => <button key={label} type="button" className="action" onClick={() => { setDate(shiftDate(seoulDate(), offset)); setDays(count); }}>{label}</button>)}
       </div>
-      <label className="block min-w-0 text-sm font-bold">날짜 선택<input aria-label="날짜 선택" type="date" value={date} max={seoulDate()} className="field mt-2 min-w-0 max-w-full" onChange={(e) => { if (e.target.value) { setDate(e.target.value); setDays(1); } }} /></label>
+      <label className="native-date-shell block min-w-0 overflow-hidden text-sm font-bold">날짜 선택<input aria-label="날짜 선택" type="date" value={date} max={seoulDate()} className="field native-date-field mt-2 min-w-0 max-w-full" onChange={(e) => { if (e.target.value) { setDate(e.target.value); setDays(1); } }} /></label>
       <div className="grid grid-cols-2 gap-3">
         <label className="text-sm font-bold">아이<select className="field mt-2" value={child} onChange={(e) => setChild(e.target.value)}><option value="ALL">전체 아이</option>{dashboard.children.map((item) => <option key={item.childId} value={item.childId}>{item.name}</option>)}</select></label>
         <label className="text-sm font-bold">기록 종류<select aria-label="필터 기록 종류" className="field mt-2" value={type} onChange={(e) => setType(e.target.value as EventFilter)}>{Object.entries({ ALL: "전체 기록", FEEDING: "분유", SLEEP: "수면", PEE: "소변", POOP: "대변" }).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
