@@ -1,0 +1,917 @@
+import { createHash, randomBytes } from "node:crypto";
+import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import Busboy from "busboy";
+import { store } from "./store.mjs";
+import {
+  clampMemo,
+  eventKey,
+  minutesBetween,
+  nowIso,
+  problem,
+  publicChild,
+  requireDate,
+  requireInstant,
+  requireNumber,
+  requireString,
+  requireUuid,
+  seoulDate,
+  seoulDayBounds,
+  uuid,
+} from "./domain.mjs";
+
+const authRequired = process.env.AUTH_REQUIRED !== "false";
+const allowedOrigin = process.env.WEB_ALLOWED_ORIGIN ?? "http://127.0.0.1:3000";
+const authTokenUrl = process.env.AUTH_TOKEN_URL ?? "";
+const authClientId = process.env.AUTH_CLIENT_ID ?? "";
+const authRedirectUri = process.env.AUTH_REDIRECT_URI ?? "";
+const openAiParameterName = process.env.OPENAI_PARAMETER_NAME ?? "/twinlog/openai-api-key";
+const ssm = new SSMClient({});
+let cachedOpenAiKey;
+
+export function setOpenAiKeyForTest(value) {
+  if (process.env.NODE_ENV !== "test") throw new Error("Test-only key injection is disabled");
+  cachedOpenAiKey = value;
+}
+
+function response(statusCode, body) {
+  const headers = {
+    "access-control-allow-origin": allowedOrigin,
+    "cache-control": "no-store",
+  };
+  if (statusCode !== 204) headers["content-type"] = "application/json; charset=utf-8";
+  return {
+    statusCode,
+    headers,
+    body: statusCode === 204 ? "" : JSON.stringify(body),
+  };
+}
+
+function bodyOf(event) {
+  if (!event.body) return {};
+  try {
+    return JSON.parse(event.isBase64Encoded ? Buffer.from(event.body, "base64").toString("utf8") : event.body);
+  } catch {
+    throw problem(400, "Request body must be valid JSON");
+  }
+}
+
+async function exchangeAuthCode(event) {
+  if (!authTokenUrl.startsWith("https://") || !authClientId || !authRedirectUri.startsWith("https://")) {
+    throw problem(503, "로그인 연결 설정이 필요합니다");
+  }
+  const body = bodyOf(event);
+  const code = requireString(body.code, "code", 2048);
+  const codeVerifier = requireString(body.codeVerifier, "codeVerifier", 128);
+  if (codeVerifier.length < 43 || !/^[A-Za-z0-9._~-]+$/.test(codeVerifier)) {
+    throw problem(400, "codeVerifier is invalid");
+  }
+  const upstream = await fetch(authTokenUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: authClientId,
+      redirect_uri: authRedirectUri,
+      code,
+      code_verifier: codeVerifier,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!upstream.ok) {
+    if (upstream.status === 400) throw problem(400, "로그인 코드가 만료됐거나 이미 사용됐습니다");
+    throw problem(502, "로그인 서비스가 요청을 처리하지 못했습니다");
+  }
+  const result = await upstream.json();
+  if (typeof result.access_token !== "string" || typeof result.expires_in !== "number") {
+    throw problem(502, "로그인 응답을 확인할 수 없습니다");
+  }
+  return { accessToken: result.access_token, expiresIn: result.expires_in };
+}
+
+async function openAiKey() {
+  if (cachedOpenAiKey) return cachedOpenAiKey;
+  try {
+    const result = await ssm.send(new GetParameterCommand({ Name: openAiParameterName, WithDecryption: true }));
+    cachedOpenAiKey = result.Parameter?.Value;
+  } catch (error) {
+    if (error.name === "ParameterNotFound") throw problem(503, "음성 인식 연결 설정이 필요합니다");
+    throw error;
+  }
+  if (!cachedOpenAiKey) throw problem(503, "음성 인식 연결 설정이 필요합니다");
+  return cachedOpenAiKey;
+}
+
+function audioPart(event) {
+  const contentType = event.headers?.["content-type"] ?? event.headers?.["Content-Type"];
+  if (!contentType?.toLowerCase().startsWith("multipart/form-data")) throw problem(400, "multipart audio is required");
+  const raw = Buffer.from(event.body ?? "", event.isBase64Encoded ? "base64" : "utf8");
+  if (!raw.length || raw.length > 8 * 1024 * 1024) throw problem(400, "audio must be between 1 byte and 8 MiB");
+  return new Promise((resolve, reject) => {
+    let audio;
+    let tooLarge = false;
+    const parser = Busboy({ headers: { "content-type": contentType }, limits: { files: 1, fileSize: 7 * 1024 * 1024, fields: 2 } });
+    parser.on("file", (name, stream, info) => {
+      if (name !== "audio") {
+        stream.resume();
+        return;
+      }
+      const chunks = [];
+      stream.on("data", (chunk) => chunks.push(chunk));
+      stream.on("limit", () => { tooLarge = true; });
+      stream.on("end", () => {
+        audio = { bytes: Buffer.concat(chunks), filename: info.filename || "voice.webm", mimeType: info.mimeType || "application/octet-stream" };
+      });
+    });
+    parser.on("error", () => reject(problem(400, "audio upload is invalid")));
+    parser.on("finish", () => {
+      if (tooLarge) reject(problem(400, "audio exceeds 7 MiB"));
+      else if (!audio?.bytes.length) reject(problem(400, "audio part is required"));
+      else resolve(audio);
+    });
+    parser.end(raw);
+  });
+}
+
+async function transcribe(event) {
+  subjectOf(event);
+  const audio = await audioPart(event);
+  const allowed = ["audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg", "audio/wav", "audio/x-wav", "application/ogg"];
+  if (!allowed.includes(audio.mimeType.toLowerCase())) throw problem(400, "audio type is not supported");
+  const extension = audio.filename.toLowerCase().match(/\.[a-z0-9]+$/)?.[0];
+  if (!extension || ![".webm", ".mp4", ".m4a", ".ogg", ".mp3", ".mpeg", ".wav"].includes(extension) || audio.filename.length > 120) {
+    throw problem(400, "audio filename is not supported");
+  }
+  const form = new FormData();
+  form.append("model", "gpt-4o-mini-transcribe");
+  form.append("file", new Blob([audio.bytes], { type: audio.mimeType }), audio.filename);
+  const upstream = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${await openAiKey()}` },
+    body: form,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!upstream.ok) {
+    if (upstream.status === 401 || upstream.status === 403) throw problem(503, "음성 인식 API 키를 확인해 주세요");
+    throw problem(502, "음성 인식 서비스가 요청을 처리하지 못했습니다");
+  }
+  const result = await upstream.json();
+  if (typeof result.text !== "string" || !result.text.trim()) throw problem(502, "음성 인식 결과를 확인할 수 없습니다");
+  return { text: result.text.trim(), model: "gpt-4o-mini-transcribe" };
+}
+
+function subjectOf(event) {
+  if (!authRequired) return "00000000-0000-4000-8000-000000000001";
+  const subject = event.requestContext?.authorizer?.jwt?.claims?.sub;
+  if (!subject) throw problem(401, "Login required");
+  return String(subject);
+}
+
+async function initializeSession(event) {
+  const subject = subjectOf(event);
+  const pk = `USER#${subject}`;
+  let user = await store.get(pk, "PROFILE");
+  if (!user) {
+    user = { pk, sk: "PROFILE", entity: "USER", id: uuid(), authSubject: subject, displayName: "보호자", createdAt: nowIso() };
+    try {
+      await store.put(user, "attribute_not_exists(pk)");
+    } catch (error) {
+      if (error.name !== "ConditionalCheckFailedException") throw error;
+      user = await store.get(pk, "PROFILE");
+    }
+  }
+  const primaryFamily = await store.get(pk, "PRIMARY_FAMILY");
+  return { userId: user.id, familyId: primaryFamily?.familyId ?? null };
+}
+
+async function membership(event, familyId, requiredRole) {
+  requireUuid(familyId, "familyId");
+  const subject = subjectOf(event);
+  if (!authRequired) return { subject, role: "OWNER", familyId };
+  const member = await store.get(`USER#${subject}`, `MEMBER#${familyId}`);
+  if (!member) throw problem(403, "Family access denied");
+  if (requiredRole && member.role !== requiredRole) throw problem(403, "Family owner required");
+  return member;
+}
+
+async function familyAndChildren(event, familyId) {
+  await membership(event, familyId);
+  const family = await store.get(`FAMILY#${familyId}`, "META");
+  if (!family) throw problem(404, "Family not found");
+  const children = (await store.query(`FAMILY#${familyId}`, { prefix: "CHILD#" }))
+    .sort((a, b) => a.birthOrder - b.birthOrder);
+  return { family, children };
+}
+
+async function setupFamily(event) {
+  const subject = subjectOf(event);
+  const user = await store.get(`USER#${subject}`, "PROFILE");
+  if (!user) throw problem(403, "Initialize session first");
+  const existing = await store.query(`USER#${subject}`, { prefix: "MEMBER#" });
+  if (existing.length) throw problem(409, "이미 연결된 가족이 있습니다");
+
+  const body = bodyOf(event);
+  const name = requireString(body.name, "name");
+  if (!Array.isArray(body.children) || body.children.length < 1 || body.children.length > 8) {
+    throw problem(400, "children must contain between 1 and 8 items");
+  }
+  const orders = body.children.map((child) => requireNumber(child.birthOrder, "birthOrder", 1, 8));
+  if (new Set(orders).size !== orders.length) throw problem(400, "Birth orders must be unique");
+
+  const familyId = uuid();
+  const createdAt = nowIso();
+  const family = { pk: `FAMILY#${familyId}`, sk: "META", entity: "FAMILY", id: familyId, name, createdAt, updatedAt: createdAt };
+  const children = body.children.map((child, index) => {
+    const id = uuid();
+    return {
+      pk: family.pk,
+      sk: `CHILD#${String(orders[index]).padStart(2, "0")}#${id}`,
+      entity: "CHILD",
+      id,
+      familyId,
+      name: requireString(child.name, "child.name"),
+      nickname: child.nickname ? requireString(child.nickname, "child.nickname") : null,
+      birthOrder: orders[index],
+      birthDate: child.birthDate ? requireDate(child.birthDate, "child.birthDate") : null,
+      createdAt,
+      updatedAt: createdAt,
+    };
+  });
+  const member = { role: "OWNER", familyId, userId: user.id, subject, createdAt };
+  await store.transact([
+    { put: family, conditionExpression: "attribute_not_exists(pk)" },
+    ...children.flatMap((child) => [
+      { put: child, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+      { put: { ...child, pkFamily: child.pk, skFamily: child.sk, pk: `CHILD#${child.id}`, sk: "META" }, conditionExpression: "attribute_not_exists(pk)" },
+    ]),
+    { put: { pk: `USER#${subject}`, sk: "PRIMARY_FAMILY", entity: "PRIMARY_FAMILY", familyId, createdAt }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+    { put: { pk: `USER#${subject}`, sk: `MEMBER#${familyId}`, entity: "MEMBERSHIP", ...member }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+    { put: { pk: `FAMILY#${familyId}`, sk: `MEMBER#${user.id}`, entity: "MEMBERSHIP", ...member }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+  ]);
+  return { family: { id: family.id, name: family.name, createdAt }, children: children.map(publicChild) };
+}
+
+async function registerChild(event, familyId) {
+  await membership(event, familyId);
+  const body = bodyOf(event);
+  const order = requireNumber(body.birthOrder, "birthOrder", 1, 8);
+  const existing = await store.query(`FAMILY#${familyId}`, { prefix: `CHILD#${String(order).padStart(2, "0")}#` });
+  if (existing.length) throw problem(409, `Birth order ${order} already exists in this family`);
+  const id = uuid();
+  const createdAt = nowIso();
+  const child = {
+    pk: `FAMILY#${familyId}`,
+    sk: `CHILD#${String(order).padStart(2, "0")}#${id}`,
+    entity: "CHILD",
+    id,
+    familyId,
+    name: requireString(body.name, "name"),
+    nickname: body.nickname ? requireString(body.nickname, "nickname") : null,
+    birthOrder: order,
+    birthDate: body.birthDate ? requireDate(body.birthDate, "birthDate") : null,
+    createdAt,
+    updatedAt: createdAt,
+  };
+  await store.transact([
+    { put: child, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+    { put: { ...child, pkFamily: child.pk, skFamily: child.sk, pk: `CHILD#${id}`, sk: "META" }, conditionExpression: "attribute_not_exists(pk)" },
+  ]);
+  return publicChild(child);
+}
+
+async function childForEvent(event, childId) {
+  requireUuid(childId, "childId");
+  const child = await store.get(`CHILD#${childId}`, "META");
+  if (!child) throw problem(404, "Child not found");
+  await membership(event, child.familyId);
+  return child;
+}
+
+async function activeFormula(familyId) {
+  return store.get(`FAMILY#${familyId}`, "FORMULA#ACTIVE");
+}
+
+function feedingPowder(can, amountMl) {
+  if (!can) return null;
+  return Math.round((amountMl * can.product.scoopWeightG / can.product.waterMlPerScoop) * 1000) / 1000;
+}
+
+async function recordFeeding(event, input = bodyOf(event)) {
+  const child = await childForEvent(event, input.childId);
+  const amountMl = requireNumber(input.amountMl, "amountMl", 1, 2000);
+  const id = uuid();
+  const createdAt = nowIso();
+  const occurredAt = input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : createdAt;
+  const can = await activeFormula(child.familyId);
+  const item = {
+    pk: `FAMILY#${child.familyId}`,
+    sk: eventKey(occurredAt, id),
+    entity: "EVENT",
+    eventType: "FEEDING",
+    id,
+    familyId: child.familyId,
+    childId: child.id,
+    childName: child.name,
+    occurredAt,
+    amountMl,
+    burped: input.burped ?? null,
+    memo: clampMemo(input.memo),
+    formulaCanId: can?.id ?? null,
+    estimatedPowderUsedG: feedingPowder(can, amountMl),
+    createdAt,
+    updatedAt: createdAt,
+  };
+  await store.put(item, "attribute_not_exists(pk) AND attribute_not_exists(sk)");
+  return eventResponse(item);
+}
+
+async function recordDiaper(event, input = bodyOf(event)) {
+  const child = await childForEvent(event, input.childId);
+  if (!["PEE", "POOP", "BOTH"].includes(input.diaperType)) throw problem(400, "diaperType is invalid");
+  const id = uuid();
+  const createdAt = nowIso();
+  const occurredAt = input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : createdAt;
+  const item = {
+    pk: `FAMILY#${child.familyId}`,
+    sk: eventKey(occurredAt, id),
+    entity: "EVENT",
+    eventType: "DIAPER",
+    id,
+    familyId: child.familyId,
+    childId: child.id,
+    childName: child.name,
+    occurredAt,
+    diaperType: input.diaperType,
+    memo: clampMemo(input.memo),
+    createdAt,
+    updatedAt: createdAt,
+  };
+  await store.put(item, "attribute_not_exists(pk) AND attribute_not_exists(sk)");
+  return eventResponse(item);
+}
+
+async function startSleep(event, input = bodyOf(event)) {
+  const child = await childForEvent(event, input.childId);
+  const id = uuid();
+  const createdAt = nowIso();
+  const occurredAt = input.startedAt ? requireInstant(input.startedAt, "startedAt") : createdAt;
+  const item = {
+    pk: `FAMILY#${child.familyId}`,
+    sk: eventKey(occurredAt, id),
+    entity: "EVENT",
+    eventType: "SLEEP",
+    id,
+    familyId: child.familyId,
+    childId: child.id,
+    childName: child.name,
+    occurredAt,
+    startedAt: occurredAt,
+    endedAt: null,
+    memo: clampMemo(input.memo),
+    createdAt,
+    updatedAt: createdAt,
+  };
+  try {
+    await store.transact([
+      { put: item, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+      { put: { pk: `CHILD#${child.id}`, sk: "OPEN_SLEEP", entity: "OPEN_SLEEP", familyId: child.familyId, eventId: id, eventPk: item.pk, eventSk: item.sk }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+      { put: { pk: `SLEEP#${id}`, sk: "META", entity: "SLEEP_LOOKUP", familyId: child.familyId, childId: child.id, eventPk: item.pk, eventSk: item.sk }, conditionExpression: "attribute_not_exists(pk)" },
+    ]);
+  } catch (error) {
+    if (error.name === "TransactionCanceledException") throw problem(409, `Child ${child.id} already has an open sleep event`);
+    throw error;
+  }
+  return eventResponse(item);
+}
+
+async function endSleep(event, sleepId, input = bodyOf(event)) {
+  requireUuid(sleepId, "sleepId");
+  const lookup = await store.get(`SLEEP#${sleepId}`, "META");
+  if (!lookup) throw problem(404, "Sleep event not found");
+  await membership(event, lookup.familyId);
+  const item = await store.get(lookup.eventPk, lookup.eventSk);
+  if (!item) throw problem(404, "Sleep event not found");
+  if (item.endedAt) throw problem(409, "Sleep event has already ended");
+  const endedAt = input.endedAt ? requireInstant(input.endedAt, "endedAt") : nowIso();
+  if (endedAt < item.startedAt) throw problem(409, "Sleep end cannot be before its start");
+  try {
+    await store.transact([
+      { update: {
+        Key: { pk: lookup.eventPk, sk: lookup.eventSk },
+        UpdateExpression: "SET endedAt = :endedAt, updatedAt = :endedAt",
+        ExpressionAttributeValues: { ":endedAt": endedAt, ":empty": null },
+        ConditionExpression: "endedAt = :empty",
+      } },
+      { delete: { Key: { pk: `CHILD#${lookup.childId}`, sk: "OPEN_SLEEP" }, ConditionExpression: "eventId = :eventId", ExpressionAttributeValues: { ":eventId": sleepId } } },
+    ]);
+  } catch (error) {
+    if (error.name === "TransactionCanceledException") throw problem(409, "Sleep event has already ended");
+    throw error;
+  }
+  return eventResponse({ ...item, endedAt, updatedAt: endedAt });
+}
+
+function eventResponse(item) {
+  if (item.eventType === "FEEDING") return {
+    id: item.id, childId: item.childId, occurredAt: item.occurredAt, amountMl: item.amountMl,
+    burped: item.burped ?? null, memo: item.memo ?? null, createdAt: item.createdAt,
+  };
+  if (item.eventType === "DIAPER") return {
+    id: item.id, childId: item.childId, occurredAt: item.occurredAt, diaperType: item.diaperType,
+    memo: item.memo ?? null, createdAt: item.createdAt,
+  };
+  return {
+    id: item.id, childId: item.childId, startedAt: item.startedAt, endedAt: item.endedAt ?? null,
+    memo: item.memo ?? null, createdAt: item.createdAt,
+  };
+}
+
+function timelineEvent(item) {
+  return {
+    id: item.id,
+    childId: item.childId,
+    childName: item.childName,
+    eventType: item.eventType,
+    occurredAt: item.occurredAt,
+    startedAt: item.eventType === "SLEEP" ? item.startedAt : null,
+    endedAt: item.eventType === "SLEEP" ? item.endedAt ?? null : null,
+    amountMl: item.eventType === "FEEDING" ? item.amountMl : null,
+    diaperType: item.eventType === "DIAPER" ? item.diaperType : null,
+    memo: item.memo ?? null,
+    burped: item.eventType === "FEEDING" ? item.burped ?? null : null,
+  };
+}
+
+async function familyEvents(event, familyId, from, to) {
+  await membership(event, familyId);
+  from = requireInstant(from, "from");
+  to = requireInstant(to, "to");
+  if (new Date(to) <= new Date(from)) throw problem(400, "Invalid event range");
+  const maxDays = (new Date(to) - new Date(from)) / 86_400_000;
+  if (maxDays > 31) throw problem(400, "Event range cannot exceed 31 days");
+  // Include a sleep that began before `from` but still overlaps the requested window.
+  // A family is intentionally the bounded aggregate for this four-user pilot.
+  const items = await store.query(`FAMILY#${familyId}`, { prefix: "EVENT#", scanForward: false });
+  return items.filter((item) => item.entity === "EVENT" && (item.occurredAt < to || (item.eventType === "SLEEP" && (item.endedAt == null || item.endedAt > from))));
+}
+
+async function timeline(event, familyId) {
+  const query = event.queryStringParameters ?? {};
+  const from = requireInstant(query.from, "from");
+  const to = requireInstant(query.to, "to");
+  let items = await familyEvents(event, familyId, from, to);
+  if (query.childId) items = items.filter((item) => item.childId === query.childId);
+  const requestedTypes = event.multiValueQueryStringParameters?.types ?? (query.types ? [query.types] : []);
+  if (requestedTypes.length) items = items.filter((item) => requestedTypes.includes(item.eventType));
+  return { familyId, from, to, events: items.map(timelineEvent) };
+}
+
+async function allEvents(event, familyId) {
+  await membership(event, familyId);
+  return store.query(`FAMILY#${familyId}`, { prefix: "EVENT#" });
+}
+
+function latest(items, predicate) {
+  return items.filter(predicate).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))[0] ?? null;
+}
+
+async function dashboard(event, familyId) {
+  const { children } = await familyAndChildren(event, familyId);
+  const generatedAt = nowIso();
+  const date = seoulDate(new Date(generatedAt));
+  const { from } = seoulDayBounds(date);
+  const items = (await allEvents(event, familyId)).filter((item) => item.occurredAt <= generatedAt);
+  const today = items.filter((item) => item.occurredAt >= from);
+  return {
+    familyId, date, zoneId: "Asia/Seoul", generatedAt,
+    children: children.map((child) => {
+      const childAll = items.filter((item) => item.childId === child.id);
+      const childToday = today.filter((item) => item.childId === child.id);
+      const lastFeeding = latest(childAll, (item) => item.eventType === "FEEDING");
+      const lastPee = latest(childAll, (item) => item.eventType === "DIAPER" && ["PEE", "BOTH"].includes(item.diaperType));
+      const lastPoop = latest(childAll, (item) => item.eventType === "DIAPER" && ["POOP", "BOTH"].includes(item.diaperType));
+      const openSleep = latest(childAll, (item) => item.eventType === "SLEEP" && !item.endedAt);
+      const endedSleep = latest(childAll, (item) => item.eventType === "SLEEP" && item.endedAt);
+      return {
+        childId: child.id, name: child.name, nickname: child.nickname ?? null, birthOrder: child.birthOrder,
+        feedingTotalMl: childToday.filter((item) => item.eventType === "FEEDING").reduce((sum, item) => sum + item.amountMl, 0),
+        feedingCount: childToday.filter((item) => item.eventType === "FEEDING").length,
+        peeCount: childToday.filter((item) => item.eventType === "DIAPER" && ["PEE", "BOTH"].includes(item.diaperType)).length,
+        poopCount: childToday.filter((item) => item.eventType === "DIAPER" && ["POOP", "BOTH"].includes(item.diaperType)).length,
+        sleepMinutes: childAll.filter((item) => item.eventType === "SLEEP" && (item.endedAt ?? generatedAt) > from)
+          .reduce((sum, item) => sum + minutesBetween(item.startedAt > from ? item.startedAt : from, item.endedAt ?? generatedAt), 0),
+        currentState: {
+          lastFeeding: lastFeeding ? { occurredAt: lastFeeding.occurredAt, amountMl: lastFeeding.amountMl } : null,
+          sleep: openSleep
+            ? { status: "SLEEPING", since: openSleep.startedAt, eventId: openSleep.id }
+            : { status: "AWAKE", since: endedSleep?.endedAt ?? null, eventId: null },
+          lastPeeAt: lastPee?.occurredAt ?? null,
+          lastPoopAt: lastPoop?.occurredAt ?? null,
+        },
+      };
+    }),
+  };
+}
+
+function overlapMinutes(start, end, from, to) {
+  const clippedStart = start > from ? start : from;
+  const clippedEnd = end < to ? end : to;
+  return clippedEnd > clippedStart ? minutesBetween(clippedStart, clippedEnd) : 0;
+}
+
+async function insights(event, familyId) {
+  const days = Number(event.queryStringParameters?.days ?? 7);
+  if (!Number.isInteger(days) || days < 1 || days > 30) throw problem(400, "days must be between 1 and 30");
+  const { children } = await familyAndChildren(event, familyId);
+  const generatedAt = nowIso();
+  const toDate = seoulDate(new Date(generatedAt));
+  const dates = Array.from({ length: days }, (_, index) => {
+    const date = new Date(`${toDate}T00:00:00+09:00`);
+    date.setUTCDate(date.getUTCDate() - (days - index - 1));
+    return seoulDate(date);
+  });
+  const fromDate = dates[0];
+  const rangeFrom = seoulDayBounds(fromDate).from;
+  const events = (await allEvents(event, familyId)).filter((item) => (item.endedAt ?? item.occurredAt) >= rangeFrom && item.occurredAt <= generatedAt);
+  return {
+    familyId, from: fromDate, to: toDate, zoneId: "Asia/Seoul", generatedAt,
+    children: children.map((child) => {
+      const childEvents = events.filter((item) => item.childId === child.id);
+      const feedings = childEvents.filter((item) => item.eventType === "FEEDING").sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+      const sleeps = childEvents.filter((item) => item.eventType === "SLEEP");
+      const daily = dates.map((date) => {
+        const bounds = seoulDayBounds(date);
+        const dayEnd = bounds.to < generatedAt ? bounds.to : generatedAt;
+        const records = childEvents.filter((item) => seoulDate(new Date(item.occurredAt)) === date);
+        const dayFeedings = records.filter((item) => item.eventType === "FEEDING");
+        const sleepMinutes = sleeps.reduce((sum, item) => sum + overlapMinutes(item.startedAt, item.endedAt ?? generatedAt, bounds.from, dayEnd), 0);
+        const morningEnd = new Date(new Date(bounds.from).getTime() + 7 * 3_600_000).toISOString();
+        const eveningStart = new Date(new Date(bounds.from).getTime() + 19 * 3_600_000).toISOString();
+        const nightSleepMinutes = sleeps.reduce((sum, item) => sum
+          + overlapMinutes(item.startedAt, item.endedAt ?? generatedAt, bounds.from, morningEnd < dayEnd ? morningEnd : dayEnd)
+          + overlapMinutes(item.startedAt, item.endedAt ?? generatedAt, eveningStart, dayEnd), 0);
+        const birthDays = child.birthDate ? Math.floor((new Date(`${date}T00:00:00Z`) - new Date(`${child.birthDate}T00:00:00Z`)) / 86_400_000) + 1 : null;
+        return {
+          date, ageDays: birthDays != null && birthDays > 0 ? birthDays : null,
+          feedingTotalMl: dayFeedings.reduce((sum, item) => sum + item.amountMl, 0), feedingCount: dayFeedings.length,
+          sleepMinutes, daySleepMinutes: Math.max(0, sleepMinutes - nightSleepMinutes), nightSleepMinutes: Math.min(sleepMinutes, nightSleepMinutes),
+          peeCount: records.filter((item) => item.eventType === "DIAPER" && ["PEE", "BOTH"].includes(item.diaperType)).length,
+          poopCount: records.filter((item) => item.eventType === "DIAPER" && ["POOP", "BOTH"].includes(item.diaperType)).length,
+        };
+      });
+      const amounts = feedings.map((item) => item.amountMl);
+      const intervals = feedings.slice(1).map((item, index) => (new Date(item.occurredAt) - new Date(feedings[index].occurredAt)) / 60_000);
+      const completedSleepMinutes = sleeps.map((item) => overlapMinutes(item.startedAt, item.endedAt ?? generatedAt, rangeFrom, generatedAt));
+      const average = (values) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+      return {
+        childId: child.id, name: child.name, birthOrder: child.birthOrder,
+        recordedDays: daily.filter((day) => day.feedingCount || day.sleepMinutes || day.peeCount || day.poopCount).length,
+        averageDailyFeedingMl: daily.reduce((sum, day) => sum + day.feedingTotalMl, 0) / days,
+        averageFeedingMl: average(amounts), minFeedingMl: amounts.length ? Math.min(...amounts) : null, maxFeedingMl: amounts.length ? Math.max(...amounts) : null,
+        averageFeedingIntervalMinutes: average(intervals),
+        averageDailySleepMinutes: daily.reduce((sum, day) => sum + day.sleepMinutes, 0) / days,
+        averageDailyDaySleepMinutes: daily.reduce((sum, day) => sum + day.daySleepMinutes, 0) / days,
+        averageDailyNightSleepMinutes: daily.reduce((sum, day) => sum + day.nightSleepMinutes, 0) / days,
+        longestSleepMinutes: completedSleepMinutes.length ? Math.max(...completedSleepMinutes) : null,
+        averageDailyPeeCount: daily.reduce((sum, day) => sum + day.peeCount, 0) / days,
+        averageDailyPoopCount: daily.reduce((sum, day) => sum + day.poopCount, 0) / days,
+        days: daily,
+      };
+    }),
+  };
+}
+
+function parseVoice(text, children) {
+  const normalized = requireString(text, "text", 500).replace(/[,.!?。]/g, " ").trim();
+  const matches = [...normalized.matchAll(/첫째|둘째|둘\s*다/g)];
+  if (!matches.length || matches[0].index !== 0) throw problem(400, "아이와 기록 내용을 확인해 주세요. 예: 첫째 분유 120, 둘째 응가");
+  const byOrder = new Map(children.map((child) => [child.birthOrder, child.id]));
+  return matches.flatMap((match, index) => {
+    const key = match[0].replace(/\s/g, "");
+    const ids = key === "첫째" ? [byOrder.get(1)] : key === "둘째" ? [byOrder.get(2)] : [byOrder.get(1), byOrder.get(2)];
+    if (ids.some((id) => !id)) throw problem(400, "아이 정보를 확인해 주세요");
+    const phrase = normalized.slice(match.index + match[0].length, matches[index + 1]?.index ?? normalized.length).trim().replace(/^(는|가|도)\s*/, "");
+    const feeding = phrase.match(/^(?:분유\s*)?(\d{1,4})\s*(?:ml|밀리|미리)?\s*(?:먹었어|먹었고|먹고|먹음|먹었어요)?$/i);
+    let type;
+    if (feeding) type = "FEEDING";
+    else if (/^(응가|대변)(\s*(했어|했어요|했음|했고))?$/.test(phrase)) type = "POOP";
+    else if (/^(소변|쉬)(\s*(했어|했어요|했음|했고))?$/.test(phrase)) type = "PEE";
+    else if (["잠들었어", "잠들었어요", "잠들었고", "수면 시작"].includes(phrase)) type = "SLEEP_START";
+    else if (["일어났어", "일어났어요", "깼어", "수면 종료"].includes(phrase)) type = "SLEEP_END";
+    else throw problem(400, "아이와 기록 내용을 확인해 주세요. 예: 첫째 분유 120, 둘째 응가");
+    const amountMl = feeding ? Number(feeding[1]) : null;
+    if (amountMl != null) requireNumber(amountMl, "amountMl", 1, 2000);
+    return ids.map((childId) => ({ childId, type, amountMl }));
+  });
+}
+
+async function careBatch(event, familyId) {
+  await membership(event, familyId);
+  const input = bodyOf(event);
+  const requestId = requireUuid(input.requestId, "requestId");
+  if (!Array.isArray(input.events) || input.events.length < 1 || input.events.length > 16) throw problem(400, "events must contain between 1 and 16 items");
+  const hash = createHash("sha256").update(JSON.stringify(input.events)).digest("hex");
+  const requestKey = { pk: `FAMILY#${familyId}`, sk: `REQUEST#${requestId}` };
+  const existing = await store.get(requestKey.pk, requestKey.sk);
+  if (existing) {
+    if (existing.hash !== hash) throw problem(409, "Request ID already used");
+    return { requestId, saved: true };
+  }
+  const actions = [];
+  const sleepChildren = new Set();
+  const createdAt = nowIso();
+  for (const candidate of input.events) {
+    const child = await childForEvent(event, candidate.childId);
+    if (child.familyId !== familyId) throw problem(400, "Child is not in this family");
+    if (candidate.type === "FEEDING") {
+      const amountMl = requireNumber(candidate.amountMl, "amountMl", 1, 2000);
+      const can = await activeFormula(familyId);
+      const id = uuid();
+      const item = {
+        pk: `FAMILY#${familyId}`, sk: eventKey(createdAt, id), entity: "EVENT", eventType: "FEEDING",
+        id, familyId, childId: child.id, childName: child.name, occurredAt: createdAt, amountMl,
+        burped: candidate.burped ?? null, memo: clampMemo(candidate.memo), formulaCanId: can?.id ?? null,
+        estimatedPowderUsedG: feedingPowder(can, amountMl), createdAt, updatedAt: createdAt,
+      };
+      actions.push({ put: item, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" });
+    } else if (["PEE", "POOP"].includes(candidate.type)) {
+      const id = uuid();
+      actions.push({ put: {
+        pk: `FAMILY#${familyId}`, sk: eventKey(createdAt, id), entity: "EVENT", eventType: "DIAPER",
+        id, familyId, childId: child.id, childName: child.name, occurredAt: createdAt,
+        diaperType: candidate.type, memo: clampMemo(candidate.memo), createdAt, updatedAt: createdAt,
+      }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" });
+    } else if (candidate.type === "SLEEP_START") {
+      if (sleepChildren.has(child.id)) throw problem(400, "A batch can contain only one sleep change per child");
+      sleepChildren.add(child.id);
+      const id = uuid();
+      const item = {
+        pk: `FAMILY#${familyId}`, sk: eventKey(createdAt, id), entity: "EVENT", eventType: "SLEEP",
+        id, familyId, childId: child.id, childName: child.name, occurredAt: createdAt, startedAt: createdAt,
+        endedAt: null, memo: clampMemo(candidate.memo), createdAt, updatedAt: createdAt,
+      };
+      actions.push(
+        { put: item, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+        { put: { pk: `CHILD#${child.id}`, sk: "OPEN_SLEEP", entity: "OPEN_SLEEP", familyId, eventId: id, eventPk: item.pk, eventSk: item.sk }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+        { put: { pk: `SLEEP#${id}`, sk: "META", entity: "SLEEP_LOOKUP", familyId, childId: child.id, eventPk: item.pk, eventSk: item.sk }, conditionExpression: "attribute_not_exists(pk)" },
+      );
+    } else if (candidate.type === "SLEEP_END") {
+      if (sleepChildren.has(child.id)) throw problem(400, "A batch can contain only one sleep change per child");
+      sleepChildren.add(child.id);
+      const open = await store.get(`CHILD#${candidate.childId}`, "OPEN_SLEEP");
+      if (!open) throw problem(409, "종료할 수면 기록이 없습니다");
+      actions.push(
+        { update: {
+          Key: { pk: open.eventPk, sk: open.eventSk },
+          UpdateExpression: "SET endedAt = :endedAt, updatedAt = :endedAt",
+          ExpressionAttributeValues: { ":endedAt": createdAt, ":empty": null },
+          ConditionExpression: "endedAt = :empty",
+        } },
+        { delete: {
+          Key: { pk: `CHILD#${candidate.childId}`, sk: "OPEN_SLEEP" },
+          ConditionExpression: "eventId = :eventId",
+          ExpressionAttributeValues: { ":eventId": open.eventId },
+        } },
+      );
+    } else throw problem(400, "Unknown care event type");
+  }
+  actions.push({
+    put: { ...requestKey, entity: "REQUEST", hash, createdAt, expiresAtEpoch: Math.floor(Date.now() / 1000) + 2_592_000 },
+    conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)",
+  });
+  try {
+    await store.transact(actions);
+  } catch (error) {
+    if (error.name !== "TransactionCanceledException") throw error;
+    const winner = await store.get(requestKey.pk, requestKey.sk);
+    if (winner?.hash === hash) return { requestId, saved: true };
+    throw problem(409, "기록 상태가 변경되었습니다. 새로고침 후 다시 시도해 주세요");
+  }
+  return { requestId, saved: true };
+}
+
+async function formulaInventory(event, familyId) {
+  await membership(event, familyId);
+  const can = await activeFormula(familyId);
+  if (!can) return { activeCan: null };
+  const events = await allEvents(event, familyId);
+  const feedings = events.filter((item) => item.eventType === "FEEDING" && item.formulaCanId === can.id);
+  const adjustments = await store.query(`FAMILY#${familyId}`, { prefix: `FORMULA_ADJUST#${can.id}#` });
+  const used = feedings.reduce((sum, item) => sum + (item.estimatedPowderUsedG ?? 0), 0);
+  const adjusted = adjustments.reduce((sum, item) => sum + item.deltaG, 0);
+  const today = seoulDate();
+  return { activeCan: {
+    id: can.id, product: can.product, startedAt: can.startedAt, startingWeightG: can.startingWeightG,
+    estimatedUsedG: Math.round(used * 10) / 10,
+    estimatedRemainingG: Math.round((can.startingWeightG - used + adjusted) * 10) / 10,
+    todayEstimatedUsedG: Math.round(feedings.filter((item) => seoulDate(new Date(item.occurredAt)) === today).reduce((sum, item) => sum + (item.estimatedPowderUsedG ?? 0), 0) * 10) / 10,
+  } };
+}
+
+async function createFormulaProduct(event, familyId) {
+  await membership(event, familyId);
+  const input = bodyOf(event);
+  const product = {
+    id: uuid(), name: requireString(input.name, "name"),
+    canWeightG: requireNumber(input.canWeightG, "canWeightG", 1, 10000),
+    scoopWeightG: requireNumber(input.scoopWeightG, "scoopWeightG", 0.001, 1000),
+    waterMlPerScoop: requireNumber(input.waterMlPerScoop, "waterMlPerScoop", 1, 1000),
+  };
+  await store.put({ pk: `FAMILY#${familyId}`, sk: `FORMULA_PRODUCT#${product.id}`, entity: "FORMULA_PRODUCT", ...product, createdAt: nowIso() }, "attribute_not_exists(pk) AND attribute_not_exists(sk)");
+  return product;
+}
+
+async function openFormulaCan(event, familyId) {
+  await membership(event, familyId);
+  const input = bodyOf(event);
+  const product = await store.get(`FAMILY#${familyId}`, `FORMULA_PRODUCT#${requireUuid(input.productId, "productId")}`);
+  if (!product) throw problem(404, "Formula product not found");
+  const startedAt = nowIso();
+  const can = {
+    pk: `FAMILY#${familyId}`, sk: "FORMULA#ACTIVE", entity: "FORMULA_CAN", id: uuid(),
+    product: { id: product.id, name: product.name, canWeightG: product.canWeightG, scoopWeightG: product.scoopWeightG, waterMlPerScoop: product.waterMlPerScoop },
+    startedAt, startingWeightG: input.startingWeightG ?? product.canWeightG,
+  };
+  if (can.startingWeightG > product.canWeightG) throw problem(409, "Starting weight cannot exceed can weight");
+  await store.put(can);
+  return (await formulaInventory(event, familyId)).activeCan;
+}
+
+async function adjustFormula(event, familyId, canId) {
+  const inventory = await formulaInventory(event, familyId);
+  if (!inventory.activeCan || inventory.activeCan.id !== canId) throw problem(404, "Active formula can not found");
+  const input = bodyOf(event);
+  const target = requireNumber(input.targetRemainingG, "targetRemainingG", 0, 10000);
+  const deltaG = target - inventory.activeCan.estimatedRemainingG;
+  await store.put({ pk: `FAMILY#${familyId}`, sk: `FORMULA_ADJUST#${canId}#${nowIso()}#${uuid()}`, entity: "FORMULA_ADJUSTMENT", canId, deltaG, reason: requireString(input.reason, "reason", 200), createdAt: nowIso() });
+  return (await formulaInventory(event, familyId)).activeCan;
+}
+
+async function healthRecord(event, familyId, type) {
+  await membership(event, familyId);
+  const input = bodyOf(event);
+  const child = await childForEvent(event, input.childId);
+  if (child.familyId !== familyId) throw problem(404, "Child not found in family");
+  const occurredAt = input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : nowIso();
+  const id = uuid();
+  const item = {
+    pk: `FAMILY#${familyId}`, sk: `HEALTH#${occurredAt}#${id}`, entity: "HEALTH", id, familyId,
+    childId: child.id, childName: child.name, type, occurredAt, memo: clampMemo(input.memo), createdAt: nowIso(),
+  };
+  if (type === "TEMPERATURE") Object.assign(item, { temperatureC: requireNumber(input.temperatureC, "temperatureC", 30, 45), site: requireString(input.site, "site", 20) });
+  if (type === "MEDICATION") Object.assign(item, { name: requireString(input.name, "name"), dose: requireNumber(input.dose, "dose", 0.001, 100000), doseUnit: requireString(input.doseUnit, "doseUnit", 20) });
+  if (type === "SYMPTOM") Object.assign(item, { category: requireString(input.category, "category") });
+  await store.put(item, "attribute_not_exists(pk) AND attribute_not_exists(sk)");
+  return healthResponse(item);
+}
+
+function healthResponse(item) {
+  return {
+    id: item.id, childId: item.childId, childName: item.childName, type: item.type, occurredAt: item.occurredAt,
+    temperatureC: item.temperatureC ?? null, site: item.site ?? null, name: item.name ?? null, dose: item.dose ?? null,
+    doseUnit: item.doseUnit ?? null, category: item.category ?? null, memo: item.memo ?? null,
+  };
+}
+
+async function healthHistory(event, familyId) {
+  await membership(event, familyId);
+  const query = event.queryStringParameters ?? {};
+  const from = requireInstant(query.from, "from");
+  const to = requireInstant(query.to, "to");
+  if (to <= from || new Date(to) - new Date(from) > 366 * 86_400_000) throw problem(400, "Health record range is invalid");
+  const items = await store.query(`FAMILY#${familyId}`, { from: `HEALTH#${from}`, to: `HEALTH#${to}\uffff`, scanForward: false });
+  return { familyId, from, to, records: items.filter((item) => !query.childId || item.childId === query.childId).map(healthResponse) };
+}
+
+async function growth(event, familyId) {
+  await membership(event, familyId);
+  const input = bodyOf(event);
+  const child = await childForEvent(event, input.childId);
+  if (child.familyId !== familyId) throw problem(404, "Child not found in family");
+  if (input.weightKg == null && input.heightCm == null && input.headCircumferenceCm == null) throw problem(400, "At least one growth measurement is required");
+  const id = uuid();
+  const item = {
+    pk: `FAMILY#${familyId}`, sk: `GROWTH#${child.id}#${input.measuredOn}#${id}`, entity: "GROWTH", id,
+    familyId, childId: child.id, childName: child.name, birthDate: child.birthDate, measuredOn: requireDate(input.measuredOn, "measuredOn"),
+    weightKg: input.weightKg ?? null, heightCm: input.heightCm ?? null, headCircumferenceCm: input.headCircumferenceCm ?? null, createdAt: nowIso(),
+  };
+  await store.put(item, "attribute_not_exists(pk) AND attribute_not_exists(sk)");
+  return growthResponse(item);
+}
+
+function growthResponse(item) {
+  const ageDays = item.birthDate ? Math.floor((new Date(`${item.measuredOn}T00:00:00Z`) - new Date(`${item.birthDate}T00:00:00Z`)) / 86_400_000) + 1 : null;
+  return { id: item.id, childId: item.childId, childName: item.childName, measuredOn: item.measuredOn, ageDays, weightKg: item.weightKg, heightCm: item.heightCm, headCircumferenceCm: item.headCircumferenceCm };
+}
+
+async function growthHistory(event, familyId) {
+  await membership(event, familyId);
+  const childId = requireUuid(event.queryStringParameters?.childId, "childId");
+  const items = await store.query(`FAMILY#${familyId}`, { prefix: `GROWTH#${childId}#`, scanForward: false });
+  return { familyId, childId, measurements: items.map(growthResponse) };
+}
+
+async function createInvite(event, familyId) {
+  await membership(event, familyId, "OWNER");
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const expiresAtEpoch = Math.floor(Date.now() / 1000) + 86_400;
+  await store.put({ pk: `INVITE#${tokenHash}`, sk: "META", entity: "INVITE", familyId, tokenHash, expiresAtEpoch, usedBy: null }, "attribute_not_exists(pk)");
+  return { token };
+}
+
+async function acceptInvite(event) {
+  const subject = subjectOf(event);
+  const user = await store.get(`USER#${subject}`, "PROFILE");
+  if (!user) throw problem(403, "Initialize session first");
+  const token = requireString(bodyOf(event).token, "token", 200);
+  const hash = createHash("sha256").update(token).digest("hex");
+  const invite = await store.get(`INVITE#${hash}`, "META");
+  if (!invite || invite.expiresAtEpoch < Math.floor(Date.now() / 1000) || invite.usedBy) throw problem(409, "Invite is invalid or expired");
+  await store.transact([
+    { update: { Key: { pk: invite.pk, sk: invite.sk }, UpdateExpression: "SET usedBy = :userId", ExpressionAttributeValues: { ":userId": user.id, ":empty": null }, ConditionExpression: "usedBy = :empty" } },
+    { put: { pk: `USER#${subject}`, sk: "PRIMARY_FAMILY", entity: "PRIMARY_FAMILY", familyId: invite.familyId, createdAt: nowIso() }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+    { put: { pk: `USER#${subject}`, sk: `MEMBER#${invite.familyId}`, entity: "MEMBERSHIP", familyId: invite.familyId, userId: user.id, subject, role: "PARENT", createdAt: nowIso() }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+    { put: { pk: `FAMILY#${invite.familyId}`, sk: `MEMBER#${user.id}`, entity: "MEMBERSHIP", familyId: invite.familyId, userId: user.id, subject, role: "PARENT", createdAt: nowIso() }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" },
+  ]);
+  return { familyId: invite.familyId };
+}
+
+async function route(event) {
+  const method = event.requestContext?.http?.method ?? event.httpMethod;
+  const path = event.rawPath ?? event.path;
+  if (method === "OPTIONS") return response(204);
+  if (method === "GET" && path === "/api/v1/session/config") return response(200, { authenticationRequired: authRequired });
+  if (method === "POST" && path === "/api/v1/auth/token") return response(200, await exchangeAuthCode(event));
+  if (method === "POST" && path === "/api/v1/session") return response(200, await initializeSession(event));
+  if (method === "POST" && path === "/api/v1/voice/transcriptions") return response(200, await transcribe(event));
+  if (method === "POST" && path === "/api/v1/families/setup") return response(201, await setupFamily(event));
+  if (method === "POST" && path === "/api/v1/invites/accept") return response(200, await acceptInvite(event));
+
+  let match = path.match(/^\/api\/v1\/families\/([^/]+)$/);
+  if (match && method === "GET") {
+    const { family } = await familyAndChildren(event, match[1]);
+    return response(200, { id: family.id, name: family.name, createdAt: family.createdAt, updatedAt: family.updatedAt });
+  }
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/children$/);
+  if (match && method === "GET") return response(200, (await familyAndChildren(event, match[1])).children.map(publicChild));
+  if (match && method === "POST") return response(201, await registerChild(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/dashboard\/today$/);
+  if (match && method === "GET") return response(200, await dashboard(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/events$/);
+  if (match && method === "GET") return response(200, await timeline(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/insights$/);
+  if (match && method === "GET") return response(200, await insights(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/voice\/parse$/);
+  if (match && method === "POST") {
+    const { children } = await familyAndChildren(event, match[1]);
+    return response(200, { events: parseVoice(bodyOf(event).text, children) });
+  }
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/care-batches$/);
+  if (match && method === "POST") return response(200, await careBatch(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/formula-inventory$/);
+  if (match && method === "GET") return response(200, await formulaInventory(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/formula-products$/);
+  if (match && method === "POST") return response(201, await createFormulaProduct(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/formula-cans$/);
+  if (match && method === "POST") return response(201, await openFormulaCan(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/formula-cans\/([^/]+)\/adjustments$/);
+  if (match && method === "POST") return response(201, await adjustFormula(event, match[1], match[2]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/formula-cans\/([^/]+)\/close$/);
+  if (match && method === "POST") {
+    const can = await activeFormula(match[1]);
+    await membership(event, match[1]);
+    if (!can || can.id !== match[2]) throw problem(404, "Active formula can not found");
+    await store.delete(`FAMILY#${match[1]}`, "FORMULA#ACTIVE");
+    return response(204);
+  }
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/health\/(temperatures|medications|symptoms)$/);
+  if (match && method === "POST") return response(201, await healthRecord(event, match[1], { temperatures: "TEMPERATURE", medications: "MEDICATION", symptoms: "SYMPTOM" }[match[2]]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/health-records$/);
+  if (match && method === "GET") return response(200, await healthHistory(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/growth-measurements$/);
+  if (match && method === "POST") return response(201, await growth(event, match[1]));
+  if (match && method === "GET") return response(200, await growthHistory(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/invites$/);
+  if (match && method === "POST") return response(201, await createInvite(event, match[1]));
+  if (method === "POST" && path === "/api/v1/events/feedings") return response(201, await recordFeeding(event));
+  if (method === "POST" && path === "/api/v1/events/diapers") return response(201, await recordDiaper(event));
+  if (method === "POST" && path === "/api/v1/events/sleeps/start") return response(201, await startSleep(event));
+  match = path.match(/^\/api\/v1\/events\/sleeps\/([^/]+)\/end$/);
+  if (match && method === "POST") return response(200, await endSleep(event, match[1]));
+  throw problem(404, "Endpoint not found");
+}
+
+export async function handler(event) {
+  try {
+    return await route(event);
+  } catch (error) {
+    const status = Number(error.status) || (error.name === "ConditionalCheckFailedException" || error.name === "TransactionCanceledException" ? 409 : 500);
+    if (status >= 500) console.error(JSON.stringify({ message: error.message, name: error.name, stack: error.stack }));
+    return response(status, {
+      type: "about:blank",
+      title: status === 500 ? "Internal Server Error" : "Request failed",
+      status,
+      detail: status === 500 ? "서버에서 요청을 처리하지 못했습니다" : error.message,
+    });
+  }
+}

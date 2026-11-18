@@ -1,0 +1,158 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: TwinLog sub-10000-KRW pilot - Lambda HTTP API and DynamoDB on-demand.
+
+Parameters:
+  AuthIssuer:
+    Type: String
+    Description: AuthIssuer output from auth.yml
+    AllowedPattern: 'https://cognito-idp\.ap-northeast-2\.amazonaws\.com/.+'
+  AuthClientId:
+    Type: String
+    Description: AuthClientId output from auth.yml
+    MinLength: 1
+  AuthTokenUrl:
+    Type: String
+    Description: Cognito OAuth token endpoint
+    AllowedPattern: 'https://.+/oauth2/token'
+  AuthRedirectUri:
+    Type: String
+    Description: Exact HTTPS redirect URI registered on the Cognito client
+    AllowedPattern: 'https://.+'
+  WebAllowedOrigin:
+    Type: String
+    Description: Exact CloudFront HTTPS origin without a trailing slash
+    AllowedPattern: 'https://[A-Za-z0-9.-]+'
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues: [3, 7, 14, 30]
+  OpenAiParameterName:
+    Type: String
+    Default: /twinlog/openai-api-key
+    AllowedPattern: '/twinlog/[A-Za-z0-9_.\-/]+'
+    Description: Existing SSM SecureString parameter name. Missing parameter disables transcription.
+
+Rules:
+  SeoulOnly:
+    Assertions:
+      - Assert: !Equals [!Ref 'AWS::Region', ap-northeast-2]
+        AssertDescription: This pilot is intentionally scoped to Seoul.
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 20
+    Tracing: Disabled
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref DataTable
+        AUTH_REQUIRED: 'true'
+        AUTH_TOKEN_URL: !Ref AuthTokenUrl
+        AUTH_CLIENT_ID: !Ref AuthClientId
+        AUTH_REDIRECT_URI: !Ref AuthRedirectUri
+        WEB_ALLOWED_ORIGIN: !Ref WebAllowedOrigin
+        OPENAI_PARAMETER_NAME: !Ref OpenAiParameterName
+
+Resources:
+  DataTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+      TimeToLiveSpecification:
+        AttributeName: expiresAtEpoch
+        Enabled: true
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 5
+      CorsConfiguration:
+        AllowOrigins: [!Ref WebAllowedOrigin]
+        AllowHeaders: [authorization, content-type]
+        AllowMethods: [GET, POST, OPTIONS]
+        MaxAge: 600
+      Auth:
+        DefaultAuthorizer: CognitoJwt
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: '$request.header.Authorization'
+            JwtConfiguration:
+              issuer: !Ref AuthIssuer
+              audience: [!Ref AuthClientId]
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-api'
+      CodeUri: ../../serverless/
+      Handler: src/handler.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DataTable
+        - Statement:
+            - Sid: ReadOpenAiKey
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OpenAiParameterName}'
+      Events:
+        Config:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/v1/session/config
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        AuthToken:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/v1/auth/token
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: ANY
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-api'
+      RetentionInDays: !Ref LogRetentionDays
+
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  DataTableName:
+    Value: !Ref DataTable
+  ApiFunctionName:
+    Value: !Ref ApiFunction

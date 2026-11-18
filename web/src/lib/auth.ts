@@ -7,6 +7,7 @@ export function authHeaders(): Record<string, string> {
 const domain = process.env.NEXT_PUBLIC_AUTH_DOMAIN ?? "";
 const clientId = process.env.NEXT_PUBLIC_AUTH_CLIENT_ID ?? "";
 const redirectUri = process.env.NEXT_PUBLIC_AUTH_REDIRECT_URI ?? "";
+const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL || "/backend").replace(/\/$/, "");
 const key = "twinlog:oauth:pending";
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
@@ -34,15 +35,15 @@ async function finish() {
   if (!raw || params.has("error")) throw new Error("로그인이 취소되었거나 만료됐어요.");
   const pending = JSON.parse(raw);
   if (pending.state !== params.get("state") || Date.now() - pending.createdAt > 600_000) throw new Error("로그인을 다시 시작해 주세요.");
-  const response = await fetch(`${domain}/oauth2/token`, {
-    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, redirect_uri: redirectUri, code: params.get("code")!, code_verifier: pending.verifier }),
+  const response = await fetch(`${apiBaseUrl}/api/v1/auth/token`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: params.get("code")!, codeVerifier: pending.verifier }),
   });
   if (!response.ok) throw new Error("로그인을 완료하지 못했어요.");
   const result = await response.json();
-  if (typeof result.access_token !== "string" || typeof result.expires_in !== "number") throw new Error("로그인 응답을 확인할 수 없어요.");
-  accessToken = result.access_token;
-  expiresAt = Date.now() + result.expires_in * 1000;
+  if (typeof result.accessToken !== "string" || typeof result.expiresIn !== "number") throw new Error("로그인 응답을 확인할 수 없어요.");
+  accessToken = result.accessToken;
+  expiresAt = Date.now() + result.expiresIn * 1000;
 }
 export function logout() {
   accessToken = null; expiresAt = 0;
