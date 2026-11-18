@@ -1,8 +1,8 @@
-// Access tokens live only in memory. Reloading performs a fresh authorization flow.
-let accessToken: string | null = null;
+// The short-lived Cognito ID token stays only in memory. Reloading starts a fresh authorization flow.
+let idToken: string | null = null;
 let expiresAt = 0;
 export function authHeaders(): Record<string, string> {
-  return accessToken && Date.now() < expiresAt ? { Authorization: `Bearer ${accessToken}` } : {};
+  return idToken && Date.now() < expiresAt ? { Authorization: `Bearer ${idToken}` } : {};
 }
 const domain = process.env.NEXT_PUBLIC_AUTH_DOMAIN ?? "";
 const clientId = process.env.NEXT_PUBLIC_AUTH_CLIENT_ID ?? "";
@@ -41,12 +41,12 @@ async function finish() {
   });
   if (!response.ok) throw new Error("로그인을 완료하지 못했어요.");
   const result = await response.json();
-  if (typeof result.accessToken !== "string" || typeof result.expiresIn !== "number") throw new Error("로그인 응답을 확인할 수 없어요.");
-  accessToken = result.accessToken;
+  if (typeof result.idToken !== "string" || typeof result.expiresIn !== "number") throw new Error("로그인 응답을 확인할 수 없어요.");
+  idToken = result.idToken;
   expiresAt = Date.now() + result.expiresIn * 1000;
 }
 export function logout() {
-  accessToken = null; expiresAt = 0;
+  idToken = null; expiresAt = 0;
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination
   location.assign(`${domain}/logout?${new URLSearchParams({ client_id: clientId, logout_uri: redirectUri })}`);
 }

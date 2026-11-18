@@ -82,10 +82,10 @@ async function exchangeAuthCode(event) {
     throw problem(502, "로그인 서비스가 요청을 처리하지 못했습니다");
   }
   const result = await upstream.json();
-  if (typeof result.access_token !== "string" || typeof result.expires_in !== "number") {
+  if (typeof result.id_token !== "string" || typeof result.expires_in !== "number") {
     throw problem(502, "로그인 응답을 확인할 수 없습니다");
   }
-  return { accessToken: result.access_token, expiresIn: result.expires_in };
+  return { idToken: result.id_token, expiresIn: result.expires_in };
 }
 
 async function openAiKey() {
