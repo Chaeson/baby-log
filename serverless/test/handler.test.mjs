@@ -117,6 +117,52 @@ test("session, family setup, feeding and dashboard keep the existing API contrac
   assert.equal(afterCompletedSleep.children[0].currentState.sleep.status, "AWAKE");
 });
 
+test("a family member can update and delete care records without breaking sleep lookup", async () => {
+  await handler(event("POST", "/api/v1/session"));
+  const setup = await handler(event("POST", "/api/v1/families/setup", {
+    name: "수정 테스트 가족",
+    children: [{ name: "첫째", birthOrder: 1 }],
+  }));
+  const workspace = JSON.parse(setup.body);
+  const familyId = workspace.family.id;
+  const childId = workspace.children[0].id;
+  const now = Date.now();
+  const originalAt = new Date(now - 10 * 60_000).toISOString();
+  const changedAt = new Date(now - 5 * 60_000).toISOString();
+
+  const feeding = JSON.parse((await handler(event("POST", "/api/v1/events/feedings", {
+    childId, amountMl: 100, occurredAt: originalAt,
+  }))).body);
+  const updated = await handler(event("PATCH", `/api/v1/families/${familyId}/events/${feeding.id}`, {
+    occurredAt: changedAt, amountMl: 130, burped: true, memo: "수정됨",
+  }));
+  assert.equal(updated.statusCode, 200, updated.body);
+  assert.equal(JSON.parse(updated.body).amountMl, 130);
+
+  const sleep = JSON.parse((await handler(event("POST", "/api/v1/events/sleeps/start", {
+    childId, startedAt: originalAt,
+  }))).body);
+  const movedSleep = await handler(event("PATCH", `/api/v1/families/${familyId}/events/${sleep.id}`, {
+    startedAt: changedAt, memo: "시작 시각 수정",
+  }));
+  assert.equal(movedSleep.statusCode, 200, movedSleep.body);
+  const ended = await handler(event("POST", `/api/v1/events/sleeps/${sleep.id}/end`, { endedAt: new Date(now).toISOString() }));
+  assert.equal(ended.statusCode, 200, ended.body);
+
+  const deletedFeeding = await handler(event("DELETE", `/api/v1/families/${familyId}/events/${feeding.id}`));
+  assert.equal(deletedFeeding.statusCode, 204, deletedFeeding.body);
+  const deletedSleep = await handler(event("DELETE", `/api/v1/families/${familyId}/events/${sleep.id}`));
+  assert.equal(deletedSleep.statusCode, 204, deletedSleep.body);
+
+  const timelineRequest = event("GET", `/api/v1/families/${familyId}/events`);
+  timelineRequest.queryStringParameters = {
+    from: new Date(now - 60 * 60_000).toISOString(),
+    to: new Date(now + 60 * 60_000).toISOString(),
+  };
+  const timeline = JSON.parse((await handler(timelineRequest)).body);
+  assert.deepEqual(timeline.events, []);
+});
+
 test("public config works while protected requests require an API Gateway JWT", async () => {
   const config = await handler({ rawPath: "/api/v1/session/config", requestContext: { http: { method: "GET" } } });
   assert.deepEqual(JSON.parse(config.body), { authenticationRequired: true });

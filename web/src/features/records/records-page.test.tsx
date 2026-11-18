@@ -2,9 +2,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordsPage, filterEvents } from "./records-page";
-import { loadGrowthHistory, loadHealthRecords, loadTimeline, recordCare, request, type TimelineEvent } from "@/lib/api";
+import { deleteCareEvent, loadGrowthHistory, loadHealthRecords, loadTimeline, recordCare, request, updateCareEvent, type TimelineEvent } from "@/lib/api";
 vi.mock("@/components/workspace", () => ({ useWorkspace: () => ({ family: { id: "family" }, dashboard: { children: [{ childId: "a", name: "첫째" }, { childId: "b", name: "둘째" }] }, refresh: vi.fn() }) }));
-vi.mock("@/lib/api", () => ({ loadTimeline: vi.fn(), loadHealthRecords: vi.fn(), loadGrowthHistory: vi.fn(), recordCare: vi.fn(), request: vi.fn() }));
+vi.mock("@/lib/api", () => ({ deleteCareEvent: vi.fn(), loadTimeline: vi.fn(), loadHealthRecords: vi.fn(), loadGrowthHistory: vi.fn(), recordCare: vi.fn(), request: vi.fn(), updateCareEvent: vi.fn() }));
 const event = (id: string, childId: string, type: TimelineEvent["eventType"], diaperType: TimelineEvent["diaperType"] = null): TimelineEvent => ({ id, childId, childName: childId === "a" ? "첫째" : "둘째", eventType: type, diaperType, occurredAt: "2026-09-07T05:00:00Z", amountMl: type === "FEEDING" ? 120 : null, startedAt: null, endedAt: null, memo: null, burped: null });
 describe("date timeline", () => {
   beforeEach(() => {
@@ -12,6 +12,8 @@ describe("date timeline", () => {
     vi.mocked(loadHealthRecords).mockReset().mockResolvedValue({ familyId: "family", from: "", to: "", records: [] });
     vi.mocked(loadGrowthHistory).mockReset().mockResolvedValue({ familyId: "family", childId: "a", measurements: [] });
     vi.mocked(recordCare).mockReset().mockResolvedValue({ id: "saved", childId: "a" });
+    vi.mocked(updateCareEvent).mockReset().mockResolvedValue(event("1", "a", "FEEDING"));
+    vi.mocked(deleteCareEvent).mockReset().mockResolvedValue(undefined);
     vi.mocked(request).mockReset().mockResolvedValue({});
   });
   it("includes BOTH in both diaper filters and keeps child isolation", () => {
@@ -91,5 +93,39 @@ describe("date timeline", () => {
       startedAt: new Date("2026-09-07T09:00").toISOString(),
       endedAt: new Date("2026-09-07T10:00").toISOString(),
     });
+  });
+
+  it("edits a feeding from the timeline and refreshes the records", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [{ ...event("1", "a", "FEEDING"), burped: true, memo: "기존 메모" }] });
+    render(<RecordsPage />);
+    expect(await screen.findByText("첫째 · 분유 120ml")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "첫째 분유 수정" }));
+    const amount = screen.getByRole("spinbutton", { name: "수정 분유량 (ml)" });
+    await user.clear(amount);
+    await user.type(amount, "130");
+    const memo = screen.getByRole("textbox", { name: "수정 메모" });
+    await user.clear(memo);
+    await user.type(memo, "수정한 메모");
+    await user.click(screen.getByRole("button", { name: "수정 저장" }));
+
+    expect(updateCareEvent).toHaveBeenCalledWith("family", "1", expect.objectContaining({
+      amountMl: 130, burped: true, memo: "수정한 메모",
+    }));
+    await waitFor(() => expect(loadTimeline).toHaveBeenCalledTimes(2));
+  });
+
+  it("requires confirmation before deleting a timeline record", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [event("2", "b", "DIAPER", "POOP")] });
+    render(<RecordsPage />);
+    expect(await screen.findByText("둘째 · 대변")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "둘째 대변 삭제" }));
+    expect(screen.getByText("정말 삭제할까요? 이 작업은 되돌릴 수 없어요.")).toBeInTheDocument();
+    expect(deleteCareEvent).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "삭제 확정" }));
+
+    expect(deleteCareEvent).toHaveBeenCalledWith("family", "2");
+    await waitFor(() => expect(loadTimeline).toHaveBeenCalledTimes(2));
   });
 });

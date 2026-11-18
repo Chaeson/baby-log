@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { API_REQUEST_TIMEOUT_MS, loadWorkspace, recordCare, request, setupFamily } from "./api";
+import { API_REQUEST_TIMEOUT_MS, deleteCareEvent, loadWorkspace, recordCare, request, setupFamily, updateCareEvent } from "./api";
 import { dateRange, seoulDate } from "./dates";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -35,6 +35,14 @@ describe("care API boundary", () => {
     await setupFamily("가족", [{ name: "첫째", birthOrder: 1 }]);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("/families/setup"), expect.objectContaining({ method: "POST" }));
+  });
+  it("updates and deletes an existing family care event", async () => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ id: "event", childId: "child" }));
+    vi.stubGlobal("fetch", fetcher);
+    await updateCareEvent("family", "event", { amountMl: 130, occurredAt: "2026-09-07T01:30:00.000Z" });
+    expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/families/family/events/event"), expect.objectContaining({ method: "PATCH" }));
+    await deleteCareEvent("family", "event");
+    expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining("/families/family/events/event"), expect.objectContaining({ method: "DELETE" }));
   });
   it("does not silently replace unavailable data", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })));
