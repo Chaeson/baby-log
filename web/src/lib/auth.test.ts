@@ -27,6 +27,30 @@ it("prepares a normal HTTPS login link without navigating", async () => {
   });
   expect(location.href).toBe("http://localhost:3000/dashboard");
 });
+
+it("restores a still-valid login after a page refresh", async () => {
+  sessionStorage.setItem("twinlog:auth:session:v1", JSON.stringify({
+    idToken: "restored-id-token",
+    expiresAt: Date.now() + 60_000,
+  }));
+
+  const { authHeaders } = await import("./auth");
+
+  expect(authHeaders()).toEqual({ Authorization: "Bearer restored-id-token" });
+});
+
+it("does not restore an expired saved login", async () => {
+  sessionStorage.setItem("twinlog:auth:session:v1", JSON.stringify({
+    idToken: "expired-id-token",
+    expiresAt: Date.now() - 1,
+  }));
+
+  const { authHeaders } = await import("./auth");
+
+  expect(authHeaders()).toEqual({});
+  expect(sessionStorage.getItem("twinlog:auth:session:v1")).toBeNull();
+});
+
 it("rejects a callback with the wrong state without sending its code", async () => {
   sessionStorage.setItem("twinlog:oauth:pending", JSON.stringify({ verifier: "secret", state: "expected", createdAt: Date.now() }));
   history.replaceState(null, "", "/dashboard?code=code&state=wrong");
