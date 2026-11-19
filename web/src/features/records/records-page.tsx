@@ -10,6 +10,13 @@ import { ManualRecordForm } from "./manual-record-form";
 import { RecordActions } from "./record-actions";
 
 export type EventFilter = "ALL" | "FEEDING" | "SLEEP" | "PEE" | "POOP";
+const timelineAccents = ["bg-sage", "bg-[#8d78a8]", "bg-[#588da8]", "bg-accent"] as const;
+
+export function timelineAccentClass(childId: string, children: readonly { childId: string }[]) {
+  const childIndex = children.findIndex((child) => child.childId === childId);
+  return timelineAccents[(childIndex < 0 ? 0 : childIndex) % timelineAccents.length];
+}
+
 export function filterEvents(events: TimelineEvent[], childId: string, type: EventFilter) {
   return events.filter((event) => (childId === "ALL" || childId === event.childId) &&
     (type === "ALL" || event.eventType === type || (type === "PEE" || type === "POOP") && (event.diaperType === type || event.diaperType === "BOTH")));
@@ -57,7 +64,7 @@ export function RecordsPage() {
     {[...groups].map(([day, records]) => <section key={day} aria-label={`${day} 기록`}>
       <h2 className="mb-3 font-bold">{day}</h2>
       <ol className="space-y-3">{records.map((event) => <li key={event.id} className="panel flex gap-3">
-        <div className="w-1 shrink-0 rounded-full bg-sage" aria-hidden="true" />
+        <div className={`w-1 shrink-0 rounded-full ${timelineAccentClass(event.childId, dashboard.children)}`} aria-hidden="true" />
         <div className="min-w-0 flex-1"><p className="font-bold">{event.childName} · {event.eventType === "FEEDING" ? `분유 ${event.amountMl}ml` : event.eventType === "SLEEP" ? "수면" : event.diaperType === "BOTH" ? "소변 · 대변" : event.diaperType === "PEE" ? "소변" : "대변"}</p>
           <p className="mt-1 text-sm text-ink-muted"><time dateTime={event.occurredAt}>{recordTime(event.occurredAt)}</time>{event.eventType === "SLEEP" && ` ~ ${event.endedAt ? recordTime(event.endedAt) : "수면 중"}`}</p>
           {event.eventType === "FEEDING" && event.burped != null && <p className="mt-2 text-sm">트림 {event.burped ? "완료" : "미완료"}</p>}
