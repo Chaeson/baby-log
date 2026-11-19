@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { RecordsPage, filterEvents } from "./records-page";
+import { RecordsPage, filterEvents, timelineAccentClass } from "./records-page";
 import { deleteCareEvent, loadGrowthHistory, loadHealthRecords, loadTimeline, recordCare, request, updateCareEvent, type TimelineEvent } from "@/lib/api";
 vi.mock("@/components/workspace", () => ({ useWorkspace: () => ({ family: { id: "family" }, dashboard: { children: [{ childId: "a", name: "첫째" }, { childId: "b", name: "둘째" }] }, refresh: vi.fn() }) }));
 vi.mock("@/lib/api", () => ({ deleteCareEvent: vi.fn(), loadTimeline: vi.fn(), loadHealthRecords: vi.fn(), loadGrowthHistory: vi.fn(), recordCare: vi.fn(), request: vi.fn(), updateCareEvent: vi.fn() }));
@@ -21,6 +21,13 @@ describe("date timeline", () => {
     expect(filterEvents(events, "a", "PEE").map((e) => e.id)).toEqual(["1"]);
     expect(filterEvents(events, "ALL", "POOP").map((e) => e.id)).toEqual(["1"]);
     expect(filterEvents(events, "ALL", "FEEDING").map((e) => e.id)).toEqual(["3"]);
+  });
+
+  it("uses a stable, distinct timeline accent for each child", () => {
+    const children = [{ childId: "a", name: "첫째" }, { childId: "b", name: "둘째" }];
+
+    expect(timelineAccentClass("a", children)).toBe("bg-sage");
+    expect(timelineAccentClass("b", children)).toBe("bg-[#8d78a8]");
   });
   it("loads dates and filters server records on screen", async () => {
     vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "2026-09-06T15:00:00Z", to: "2026-09-07T15:00:00Z", events: [event("1", "a", "FEEDING"), event("2", "b", "DIAPER", "POOP")] });
