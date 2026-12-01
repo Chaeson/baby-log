@@ -140,6 +140,11 @@ export type Insights = { from: string; to: string; generatedAt: string; children
 export const loadInsights = (familyId: string, days: number, signal?: AbortSignal) =>
   request<Insights>(`/families/${encodeURIComponent(familyId)}/insights?${new URLSearchParams({ days: String(days), zoneId: ZONE_ID })}`, { signal });
 
+export type ArchivedAiAnswer = { answer: string; sources: string[] };
+export type ArchivedAiQuestion = { scope: "CHILD" | "FAMILY"; childId?: string; question: string; days?: number };
+export const askArchivedAi = (familyId: string, input: ArchivedAiQuestion) =>
+  request<ArchivedAiAnswer>(`/families/${encodeURIComponent(familyId)}/ai/answers`, { method: "POST", body: JSON.stringify(input) });
+
 export type FormulaProduct = {
   id: string; name: string; canWeightG: number; scoopWeightG: number; waterMlPerScoop: number;
 };

@@ -138,6 +138,15 @@ Resources:
               Effect: Allow
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OpenAiParameterName}'
+            - Sid: ReadGitHubArchiveTokenForAiContext
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubArchiveTokenParameterName}'
+      Environment:
+        Variables:
+          GITHUB_ARCHIVE_OWNER: !Ref GitHubArchiveOwner
+          GITHUB_ARCHIVE_REPOSITORY: !Ref GitHubArchiveRepository
+          GITHUB_ARCHIVE_TOKEN_PARAMETER_NAME: !Ref GitHubArchiveTokenParameterName
       Events:
         Config:
           Type: HttpApi

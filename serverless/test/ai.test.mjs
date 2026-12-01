@@ -16,7 +16,7 @@ test("child AI reads only its archived family JSON and sends it as untrusted con
     calls.push({ url: String(url), init });
     if (String(url).includes("/contents/")) {
       if (!String(url).includes(firstChild.id)) return new Response("", { status: 404 });
-      return json({ schemaVersion: "twinlog.daily.v1", date: "2026-11-30", child: firstChild, summary: { feedingTotalMl: 340 }, events: [] });
+      return json({ schemaVersion: "twinlog.daily.v1", date: "2026-11-30", family: { id: familyId }, child: firstChild, summary: { feedingTotalMl: 340 }, events: [] });
     }
     return json({ output_text: "첫째는 11월 30일에 총 340ml를 기록했어요." });
   };

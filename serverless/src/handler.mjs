@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import Busboy from "busboy";
 import { store } from "./store.mjs";
+import { answerFromArchivedRecords, githubArchiveToken } from "./ai.mjs";
 import {
   clampMemo,
   eventKey,
@@ -175,6 +176,31 @@ async function transcribe(event) {
   const result = await upstream.json();
   if (typeof result.text !== "string" || !result.text.trim()) throw problem(502, "음성 인식 결과를 확인할 수 없습니다");
   return { text: result.text.trim(), model: "gpt-4o-mini-transcribe" };
+}
+
+async function archivedAiAnswer(event, familyId) {
+  const body = bodyOf(event);
+  const question = requireString(body.question, "question", 1200);
+  const scope = body.scope === "CHILD" ? "CHILD" : body.scope === "FAMILY" ? "FAMILY" : null;
+  if (!scope) throw problem(400, "scope must be CHILD or FAMILY");
+  const days = body.days === undefined ? 7 : requireNumber(body.days, "days", 1, 30);
+  const { children } = await familyAndChildren(event, familyId);
+  const childId = scope === "CHILD" ? requireUuid(body.childId, "childId") : null;
+  try {
+    return await answerFromArchivedRecords({
+      familyId,
+      scope,
+      childId,
+      children,
+      question,
+      days,
+      github: { owner: process.env.GITHUB_ARCHIVE_OWNER ?? "Chaeson", repository: process.env.GITHUB_ARCHIVE_REPOSITORY ?? "twinlog-family-archive", token: await githubArchiveToken() },
+      openAiKey: await openAiKey(),
+    });
+  } catch (error) {
+    if (error.message?.includes("아카이브") || error.message?.includes("AI ")) throw problem(503, error.message);
+    throw error;
+  }
 }
 
 function subjectOf(event) {
@@ -982,6 +1008,8 @@ async function route(event) {
   }
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/insights$/);
   if (match && method === "GET") return response(200, await insights(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/ai\/answers$/);
+  if (match && method === "POST") return response(200, await archivedAiAnswer(event, match[1]));
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/voice\/parse$/);
   if (match && method === "POST") {
     const { children } = await familyAndChildren(event, match[1]);
