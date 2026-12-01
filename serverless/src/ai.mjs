@@ -3,6 +3,9 @@ import { seoulDate } from "./domain.mjs";
 
 const ssm = new SSMClient({});
 let cachedGithubToken;
+const MAX_ARCHIVE_DAYS = 7;
+const MAX_EVENTS_PER_DOCUMENT = 20;
+const MAX_CONTEXT_BYTES = 42_000;
 
 function archiveConfig() {
   return {
@@ -42,7 +45,7 @@ async function readArchiveJson(github, path, fetchImpl) {
       "user-agent": "twinlog-ai-context",
       "x-github-api-version": "2022-11-28",
     },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(3_000),
   });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error("GitHub 아카이브를 불러오지 못했습니다");
@@ -80,30 +83,53 @@ function outputText(result) {
   return text;
 }
 
+function compactDocument(document) {
+  const events = Array.isArray(document.events) ? document.events.slice(0, MAX_EVENTS_PER_DOCUMENT).map((event) => ({
+    ...event,
+    ...(typeof event.memo === "string" && event.memo.length > 240 ? { memo: `${event.memo.slice(0, 240)}…` } : {}),
+  })) : [];
+  return { schemaVersion: document.schemaVersion, date: document.date, child: document.child, summary: document.summary, events };
+}
+
+function boundedContext(documents) {
+  const records = [];
+  let usedBytes = 0;
+  for (const document of documents) {
+    const full = compactDocument(document);
+    const fallback = { schemaVersion: full.schemaVersion, date: full.date, child: full.child, summary: full.summary, events: [] };
+    const candidate = Buffer.byteLength(JSON.stringify(full)) + 1;
+    const fallbackBytes = Buffer.byteLength(JSON.stringify(fallback)) + 1;
+    if (usedBytes + candidate <= MAX_CONTEXT_BYTES) {
+      records.push(full); usedBytes += candidate;
+    } else if (usedBytes + fallbackBytes <= MAX_CONTEXT_BYTES) {
+      records.push(fallback); usedBytes += fallbackBytes;
+    }
+  }
+  return records;
+}
+
 export async function answerFromArchivedRecords({ familyId, scope, childId, children, question, days = 7, now = new Date(), github, openAiKey, fetchImpl = fetch }) {
   const selectedChildren = scope === "CHILD" ? children.filter((child) => child.id === childId) : children;
   if (!selectedChildren.length) throw new Error("선택한 아이를 가족 기록에서 찾지 못했습니다");
-  const documents = [];
-  for (const date of completedDates(now, days)) {
-    for (const child of selectedChildren) {
-      const path = `families/${familyId}/children/${child.id}/daily/${date}.json`;
-      const document = await readArchiveJson(github, path, fetchImpl);
-      if (isDailyChildDocument(document, familyId, child.id, date)) documents.push(document);
-    }
-  }
+  const dates = completedDates(now, Math.min(days, MAX_ARCHIVE_DAYS));
+  const documents = (await Promise.all(dates.flatMap((date) => selectedChildren.map(async (child) => {
+    const document = await readArchiveJson(github, `families/${familyId}/children/${child.id}/daily/${date}.json`, fetchImpl);
+    return isDailyChildDocument(document, familyId, child.id, date) ? document : null;
+  })))).filter(Boolean);
   if (!documents.length) throw new Error("아카이브된 기록이 아직 없습니다. 자정 이후 저장된 기록부터 AI가 참고할 수 있어요");
 
   const sources = [...new Set(documents.map((document) => document.date))];
+  const records = boundedContext(documents);
   const upstream = await fetchImpl("https://api.openai.com/v1/responses", {
     method: "POST",
     headers: { authorization: `Bearer ${openAiKey}`, "content-type": "application/json" },
     body: JSON.stringify({
       model: process.env.OPENAI_AI_MODEL ?? "gpt-4.1-mini",
       instructions: instructions(scope, sources),
-      input: [{ role: "user", content: [{ type: "input_text", text: JSON.stringify({ question, scope, records: documents }) }] }],
+      input: [{ role: "user", content: [{ type: "input_text", text: JSON.stringify({ question, scope, records }) }] }],
       max_output_tokens: 600,
     }),
-    signal: AbortSignal.timeout(25_000),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!upstream.ok) {
     if (upstream.status === 401 || upstream.status === 403) throw new Error("AI API 키를 확인해 주세요");

@@ -183,7 +183,7 @@ async function archivedAiAnswer(event, familyId) {
   const question = requireString(body.question, "question", 1200);
   const scope = body.scope === "CHILD" ? "CHILD" : body.scope === "FAMILY" ? "FAMILY" : null;
   if (!scope) throw problem(400, "scope must be CHILD or FAMILY");
-  const days = body.days === undefined ? 7 : requireNumber(body.days, "days", 1, 30);
+  const days = body.days === undefined ? 7 : requireNumber(body.days, "days", 1, 7);
   const { children } = await familyAndChildren(event, familyId);
   const childId = scope === "CHILD" ? requireUuid(body.childId, "childId") : null;
   try {
