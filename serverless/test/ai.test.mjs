@@ -56,3 +56,25 @@ test("family AI reads all children but never asks OpenAI when the archive has no
     /아카이브된 기록이 아직 없습니다/,
   );
 });
+
+test("AI context caps archive dates and event payload before an OpenAI request", async () => {
+  const calls = [];
+  const largeEvents = Array.from({ length: 80 }, (_, index) => ({ id: String(index), type: "FEEDING", amountMl: 100, memo: "기록 ".repeat(100) }));
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes("/contents/")) {
+      const child = String(url).includes(firstChild.id) ? firstChild : secondChild;
+      const date = String(url).match(/daily\/(\d{4}-\d{2}-\d{2})\.json/)?.[1];
+      return json({ schemaVersion: "twinlog.daily.v1", date, family: { id: familyId }, child, summary: {}, events: largeEvents });
+    }
+    return json({ output_text: "기록을 확인했어요." });
+  };
+  await answerFromArchivedRecords({
+    familyId, scope: "FAMILY", childId: null, children: [firstChild, secondChild], question: "최근 기록을 요약해줘", days: 30,
+    now: new Date("2026-12-01T00:10:00+09:00"), github: { owner: "Chaeson", repository: "twinlog-family-archive", token: "github-token" }, openAiKey: "openai-key", fetchImpl,
+  });
+  const archiveCalls = calls.filter((call) => call.url.includes("/contents/"));
+  assert.ok(archiveCalls.length <= 14);
+  const openAiCall = calls.find((call) => call.url === "https://api.openai.com/v1/responses");
+  assert.ok(Buffer.byteLength(openAiCall.init.body) <= 48_000);
+});
