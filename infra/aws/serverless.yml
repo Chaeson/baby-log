@@ -32,6 +32,27 @@ Parameters:
     Default: /twinlog/openai-api-key
     AllowedPattern: '/twinlog/[A-Za-z0-9_.\-/]+'
     Description: Existing SSM SecureString parameter name. Missing parameter disables transcription.
+  GitHubArchiveEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable daily family JSON exports to a private GitHub repository only after its token exists in SSM.
+  GitHubArchiveOwner:
+    Type: String
+    Default: Chaeson
+    AllowedPattern: '[A-Za-z0-9-]+'
+  GitHubArchiveRepository:
+    Type: String
+    Default: twinlog-family-archive
+    AllowedPattern: '[A-Za-z0-9_.-]+'
+  GitHubArchiveTokenParameterName:
+    Type: String
+    Default: /twinlog/github-archive-token
+    AllowedPattern: '/twinlog/[A-Za-z0-9_.\-/]+'
+    Description: Existing SSM SecureString holding a fine-grained GitHub token with Contents read/write access to the private archive repository.
+
+Conditions:
+  GitHubArchiveIsEnabled: !Equals [!Ref GitHubArchiveEnabled, 'true']
 
 Rules:
   SeoulOnly:
@@ -126,6 +147,7 @@ Resources:
             Method: GET
             Auth:
               Authorizer: NONE
+
         AuthToken:
           Type: HttpApi
           Properties:
@@ -148,6 +170,36 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /{proxy+}
             Method: ANY
+
+  DailyGitHubArchiveFunction:
+    Condition: GitHubArchiveIsEnabled
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-daily-github-archive'
+      CodeUri: ../../serverless/
+      Handler: src/archive.handler
+      Timeout: 60
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref DataTable
+        - Statement:
+            - Sid: ReadGitHubArchiveToken
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubArchiveTokenParameterName}'
+      Environment:
+        Variables:
+          GITHUB_ARCHIVE_ENABLED: !Ref GitHubArchiveEnabled
+          GITHUB_ARCHIVE_OWNER: !Ref GitHubArchiveOwner
+          GITHUB_ARCHIVE_REPOSITORY: !Ref GitHubArchiveRepository
+          GITHUB_ARCHIVE_TOKEN_PARAMETER_NAME: !Ref GitHubArchiveTokenParameterName
+      Events:
+        MidnightSeoul:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 15 * * ? *)
+            Description: Archive the previous Asia/Seoul calendar day to the configured private GitHub repository.
+            Enabled: true
 
   ApiLogGroup:
     Type: AWS::Logs::LogGroup

@@ -6,8 +6,7 @@ process.env.GITHUB_ARCHIVE_OWNER = "Chaeson";
 process.env.GITHUB_ARCHIVE_REPOSITORY = "twinlog-family-archive";
 process.env.GITHUB_ARCHIVE_ENABLED = "true";
 
-const { archiveYesterday, buildDailySnapshots, setGithubArchiveTokenForTest } = await import("../src/archive.mjs");
-const { store } = await import("../src/store.mjs");
+const { archiveYesterday, buildDailySnapshots, setArchiveStoreForTest, setGithubArchiveTokenForTest } = await import("../src/archive.mjs");
 
 const familyId = "00000000-0000-4000-8000-000000000101";
 const firstChildId = "00000000-0000-4000-8000-000000000102";
@@ -26,8 +25,10 @@ beforeEach(() => {
     { pk: familyPk, sk: "EVENT#2026-11-29T14:30:00.000Z#c", entity: "EVENT", eventType: "SLEEP", id: "c", childId: firstChildId, childName: "첫째", occurredAt: "2026-11-29T14:30:00.000Z", startedAt: "2026-11-29T14:30:00.000Z", endedAt: "2026-11-30T03:00:00.000Z", memo: null },
     { pk: familyPk, sk: "USER#secret", entity: "USER", authSubject: "must-not-export" },
   ];
-  store.scan = async () => structuredClone(items);
-  store.query = async (pk, { prefix } = {}) => structuredClone(items.filter((item) => item.pk === pk && (!prefix || item.sk.startsWith(prefix))));
+  setArchiveStoreForTest({
+    scan: async () => structuredClone(items),
+    query: async (pk, { prefix } = {}) => structuredClone(items.filter((item) => item.pk === pk && (!prefix || item.sk.startsWith(prefix)))),
+  });
 });
 
 test("buildDailySnapshots produces child-scoped AI reference data without account internals", async () => {
