@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { API_BASE_URL, FAMILY_STORAGE_KEY } from "@/lib/api";
-import { authHeaders, finishLogin, prepareLoginUrl } from "@/lib/auth";
+import { authHeaders, finishLogin, prepareLoginUrl, restoreLogin } from "@/lib/auth";
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
@@ -24,7 +24,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       if (settings.authenticationRequired === false) { if (active) setReady(true); return; }
       if (settings.authenticationRequired !== true) throw new Error("서버 로그인 설정을 확인할 수 없어요.");
       await finishLogin();
-      if (!authHeaders().Authorization) {
+      if (!await restoreLogin()) {
         await showLogin("로그인하고 우리 가족 기록을 시작하세요.");
         return;
       }

@@ -3,11 +3,17 @@
 let idToken: string | null = null;
 let expiresAt = 0;
 const sessionKey = "twinlog:auth:session:v1";
+const refreshKey = "twinlog:auth:refresh:v1";
 
-function clearSavedLogin() {
+function clearSessionLogin() {
   idToken = null;
   expiresAt = 0;
   try { sessionStorage.removeItem(sessionKey); } catch { /* Storage may be unavailable. */ }
+}
+
+function clearSavedLogin() {
+  clearSessionLogin();
+  try { localStorage.removeItem(refreshKey); } catch { /* Storage may be unavailable. */ }
 }
 
 function restoreSavedLogin() {
@@ -20,22 +26,23 @@ function restoreSavedLogin() {
       typeof (saved as { idToken?: unknown }).idToken !== "string" ||
       typeof (saved as { expiresAt?: unknown }).expiresAt !== "number" ||
       Date.now() >= (saved as { expiresAt: number }).expiresAt) {
-      clearSavedLogin();
+      clearSessionLogin();
       return false;
     }
     idToken = (saved as { idToken: string }).idToken;
     expiresAt = (saved as { expiresAt: number }).expiresAt;
     return true;
   } catch {
-    clearSavedLogin();
+    clearSessionLogin();
     return false;
   }
 }
 
-function saveLogin(token: string, expiresIn: number) {
+function saveLogin(token: string, expiresIn: number, refreshToken?: string) {
   idToken = token;
   expiresAt = Date.now() + expiresIn * 1000;
   try { sessionStorage.setItem(sessionKey, JSON.stringify({ idToken, expiresAt })); } catch { /* In-memory auth still works. */ }
+  if (refreshToken) try { localStorage.setItem(refreshKey, refreshToken); } catch { /* The current tab can still stay signed in. */ }
 }
 
 export function authHeaders(): Record<string, string> {
@@ -47,6 +54,29 @@ const redirectUri = process.env.NEXT_PUBLIC_AUTH_REDIRECT_URI ?? "";
 const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL || "/backend").replace(/\/$/, "");
 const key = "twinlog:oauth:pending";
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+export async function restoreLogin() {
+  if (authHeaders().Authorization) return true;
+  let refreshToken: string | null;
+  try { refreshToken = localStorage.getItem(refreshKey); } catch { return false; }
+  if (!refreshToken) return false;
+  const response = await fetch(`${apiBaseUrl}/api/v1/auth/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refreshToken }),
+  });
+  if (!response.ok) {
+    clearSavedLogin();
+    return false;
+  }
+  const result = await response.json();
+  if (typeof result.idToken !== "string" || typeof result.expiresIn !== "number") {
+    clearSavedLogin();
+    return false;
+  }
+  saveLogin(result.idToken, result.expiresIn);
+  return true;
+}
 
 export async function prepareLoginUrl() {
   if (!domain.startsWith("https://") || !clientId || !redirectUri) throw new Error("로그인 연결 설정이 필요합니다.");
@@ -79,7 +109,7 @@ async function finish() {
   if (!response.ok) throw new Error("로그인을 완료하지 못했어요.");
   const result = await response.json();
   if (typeof result.idToken !== "string" || typeof result.expiresIn !== "number") throw new Error("로그인 응답을 확인할 수 없어요.");
-  saveLogin(result.idToken, result.expiresIn);
+  saveLogin(result.idToken, result.expiresIn, typeof result.refreshToken === "string" ? result.refreshToken : undefined);
 }
 export function logout() {
   clearSavedLogin();

@@ -85,6 +85,24 @@ async function exchangeAuthCode(event) {
   if (typeof result.id_token !== "string" || typeof result.expires_in !== "number") {
     throw problem(502, "로그인 응답을 확인할 수 없습니다");
   }
+  return { idToken: result.id_token, ...(typeof result.refresh_token === "string" ? { refreshToken: result.refresh_token } : {}), expiresIn: result.expires_in };
+}
+
+async function refreshAuthSession(event) {
+  if (!authTokenUrl.startsWith("https://") || !authClientId) throw problem(503, "로그인 연결 설정이 필요합니다");
+  const refreshToken = requireString(bodyOf(event).refreshToken, "refreshToken", 4096);
+  const upstream = await fetch(authTokenUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", client_id: authClientId, refresh_token: refreshToken }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!upstream.ok) {
+    if (upstream.status === 400) throw problem(401, "로그인이 만료됐어요. 다시 로그인해 주세요");
+    throw problem(502, "로그인 서비스가 요청을 처리하지 못했습니다");
+  }
+  const result = await upstream.json();
+  if (typeof result.id_token !== "string" || typeof result.expires_in !== "number") throw problem(502, "로그인 응답을 확인할 수 없습니다");
   return { idToken: result.id_token, expiresIn: result.expires_in };
 }
 
@@ -327,6 +345,7 @@ async function recordFeeding(event, input = bodyOf(event)) {
 async function recordDiaper(event, input = bodyOf(event)) {
   const child = await childForEvent(event, input.childId);
   if (!["PEE", "POOP", "BOTH"].includes(input.diaperType)) throw problem(400, "diaperType is invalid");
+  const diaperType = input.diaperType === "POOP" ? "BOTH" : input.diaperType;
   const id = uuid();
   const createdAt = nowIso();
   const occurredAt = input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : createdAt;
@@ -340,7 +359,7 @@ async function recordDiaper(event, input = bodyOf(event)) {
     childId: child.id,
     childName: child.name,
     occurredAt,
-    diaperType: input.diaperType,
+    diaperType,
     memo: clampMemo(input.memo),
     createdAt,
     updatedAt: createdAt,
@@ -502,7 +521,9 @@ async function updateFamilyEvent(event, familyId, eventId) {
     };
   } else {
     const startedAt = input.startedAt ? requireInstant(input.startedAt, "startedAt") : item.startedAt;
-    const endedAt = input.endedAt ? requireInstant(input.endedAt, "endedAt") : item.endedAt ?? null;
+    const endedAt = Object.hasOwn(input, "endedAt")
+      ? input.endedAt === null ? null : requireInstant(input.endedAt, "endedAt")
+      : item.endedAt ?? null;
     if (endedAt && endedAt <= startedAt) throw problem(400, "Sleep end must be after its start");
     updated = {
       ...item,
@@ -522,6 +543,9 @@ async function updateFamilyEvent(event, familyId, eventId) {
   if (item.eventType === "SLEEP") {
     const lookup = await store.get(`SLEEP#${item.id}`, "META");
     if (lookup) actions.push({ put: { ...lookup, eventPk: item.pk, eventSk: updatedSk } });
+    else if (!updated.endedAt) actions.push({ put: {
+      pk: `SLEEP#${item.id}`, sk: "META", entity: "SLEEP_LOOKUP", familyId, childId: item.childId, eventPk: item.pk, eventSk: updatedSk,
+    }, conditionExpression: "attribute_not_exists(pk)" });
     if (updated.endedAt) {
       if (!item.endedAt) actions.push({ delete: { Key: { pk: `CHILD#${item.childId}`, sk: "OPEN_SLEEP" }, ConditionExpression: "eventId = :eventId", ExpressionAttributeValues: { ":eventId": item.id } } });
     } else {
@@ -728,7 +752,7 @@ async function careBatch(event, familyId) {
       actions.push({ put: {
         pk: `FAMILY#${familyId}`, sk: eventKey(createdAt, id), entity: "EVENT", eventType: "DIAPER",
         id, familyId, childId: child.id, childName: child.name, occurredAt: createdAt,
-        diaperType: candidate.type, memo: clampMemo(candidate.memo), createdAt, updatedAt: createdAt,
+        diaperType: candidate.type === "POOP" ? "BOTH" : candidate.type, memo: clampMemo(candidate.memo), createdAt, updatedAt: createdAt,
       }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" });
     } else if (candidate.type === "SLEEP_START") {
       if (sleepChildren.has(child.id)) throw problem(400, "A batch can contain only one sleep change per child");
@@ -932,6 +956,7 @@ async function route(event) {
   if (method === "OPTIONS") return response(204);
   if (method === "GET" && path === "/api/v1/session/config") return response(200, { authenticationRequired: authRequired });
   if (method === "POST" && path === "/api/v1/auth/token") return response(200, await exchangeAuthCode(event));
+  if (method === "POST" && path === "/api/v1/auth/refresh") return response(200, await refreshAuthSession(event));
   if (method === "POST" && path === "/api/v1/session") return response(200, await initializeSession(event));
   if (method === "POST" && path === "/api/v1/voice/transcriptions") return response(200, await transcribe(event));
   if (method === "POST" && path === "/api/v1/families/setup") return response(201, await setupFamily(event));

@@ -250,6 +250,9 @@ test("clearing a completed sleep end time makes the child sleep again", async ()
   assert.equal(updated.statusCode, 200, updated.body);
   assert.equal(JSON.parse(updated.body).endedAt, null);
   assert.equal(JSON.parse(dashboard.body).children[0].currentState.sleep.status, "SLEEPING");
+
+  const ended = await handler(event("POST", `/api/v1/events/sleeps/${sleep.id}/end`, {}));
+  assert.equal(ended.statusCode, 200, ended.body);
 });
 
 test("authenticated multipart audio is forwarded without exposing the API key", async () => {

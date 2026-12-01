@@ -43,11 +43,13 @@ Resources:
       LogoutURLs: [!Ref WebCallbackUrl]
       PreventUserExistenceErrors: ENABLED
       EnableTokenRevocation: true
-      AccessTokenValidity: 60
-      IdTokenValidity: 60
+      AccessTokenValidity: 1
+      IdTokenValidity: 1
+      RefreshTokenValidity: 3650
       TokenValidityUnits:
-        AccessToken: minutes
-        IdToken: minutes
+        AccessToken: days
+        IdToken: days
+        RefreshToken: days
   Domain:
     Type: AWS::Cognito::UserPoolDomain
     Properties:

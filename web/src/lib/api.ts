@@ -121,7 +121,7 @@ export const loadTimeline = (familyId: string, from: string, to: string, signal?
   request<Timeline>(`/families/${encodeURIComponent(familyId)}/events?${new URLSearchParams({ from, to })}`, { signal });
 
 export type CareEventUpdate = {
-  occurredAt?: string; startedAt?: string; endedAt?: string;
+  occurredAt?: string; startedAt?: string; endedAt?: string | null;
   amountMl?: number; burped?: boolean | null; diaperType?: "PEE" | "POOP" | "BOTH"; memo?: string | null;
 };
 export const updateCareEvent = (familyId: string, eventId: string, input: CareEventUpdate) =>

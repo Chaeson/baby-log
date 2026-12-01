@@ -134,6 +134,14 @@ Resources:
             Method: POST
             Auth:
               Authorizer: NONE
+        AuthRefresh:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/v1/auth/refresh
+            Method: POST
+            Auth:
+              Authorizer: NONE
         Proxy:
           Type: HttpApi
           Properties:

@@ -55,12 +55,13 @@ export function ManualRecordForm({ childSummaries, onSaved }: {
       };
       label = "분유";
     } else if (kind === "DIAPER") {
+      const recordedDiaperType = diaperType === "POOP" ? "BOTH" : diaperType;
       command = {
-        type: "DIAPER" as const, childId, diaperType,
+        type: "DIAPER" as const, childId, diaperType: recordedDiaperType,
         occurredAt: new Date(occurredAt).toISOString(),
         ...(note ? { memo: note } : {}),
       };
-      label = diaperType === "PEE" ? "소변" : diaperType === "POOP" ? "대변" : "대소변";
+      label = recordedDiaperType === "PEE" ? "소변" : "대소변";
     } else {
       const startedAt = new Date(sleepStartedAt).toISOString();
       const endedAt = new Date(sleepEndedAt).toISOString();
@@ -116,7 +117,7 @@ export function ManualRecordForm({ childSummaries, onSaved }: {
         </div></fieldset>
       </>}
 
-      {kind === "DIAPER" && <label className="block text-sm font-bold">대소변 종류<select className="field mt-2" value={diaperType} onChange={(event) => setDiaperType(event.target.value as typeof diaperType)}><option value="PEE">소변</option><option value="POOP">대변</option><option value="BOTH">소변 · 대변 모두</option></select></label>}
+      {kind === "DIAPER" && <label className="block text-sm font-bold">대소변 종류<select className="field mt-2" value={diaperType} onChange={(event) => setDiaperType(event.target.value as typeof diaperType)}><option value="PEE">소변</option><option value="POOP">대변 (소변 함께 기록)</option><option value="BOTH">소변 · 대변 모두</option></select></label>}
 
       <label className="block text-sm font-bold">메모 <span className="font-normal text-ink-muted">(선택)</span><textarea aria-label="육아 기록 메모" maxLength={1000} className="field mt-2 min-h-20 resize-none" value={memo} onChange={(event) => setMemo(event.target.value)} /></label>
       {error && <p role="alert" className="text-sm text-accent-deep">{error}</p>}
