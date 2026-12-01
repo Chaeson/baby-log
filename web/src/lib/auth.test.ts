@@ -7,6 +7,7 @@ beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_AUTH_REDIRECT_URI", "https://app.example.com/dashboard");
   vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "https://api.example.com");
   sessionStorage.clear();
+  localStorage.clear();
   history.replaceState(null, "", "/dashboard");
 });
 
@@ -49,6 +50,20 @@ it("does not restore an expired saved login", async () => {
 
   expect(authHeaders()).toEqual({});
   expect(sessionStorage.getItem("twinlog:auth:session:v1")).toBeNull();
+});
+
+it("refreshes an expired browser session with the saved Cognito refresh token", async () => {
+  localStorage.setItem("twinlog:auth:refresh:v1", "long-lived-refresh-token");
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ idToken: "renewed-id-token", expiresIn: 86_400 }));
+  vi.stubGlobal("fetch", fetcher);
+  const { authHeaders, restoreLogin } = await import("./auth");
+
+  await expect(restoreLogin()).resolves.toBe(true);
+
+  expect(fetcher).toHaveBeenCalledWith("https://api.example.com/api/v1/auth/refresh", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ refreshToken: "long-lived-refresh-token" }),
+  }));
+  expect(authHeaders()).toEqual({ Authorization: "Bearer renewed-id-token" });
 });
 
 it("rejects a callback with the wrong state without sending its code", async () => {

@@ -176,7 +176,7 @@ test("public PKCE exchange forwards only the fixed Cognito client configuration"
   let upstream;
   globalThis.fetch = async (url, init) => {
     upstream = { url, init };
-    return Response.json({ access_token: "access-token", id_token: "id-token", expires_in: 3600, token_type: "Bearer" });
+    return Response.json({ access_token: "access-token", id_token: "id-token", refresh_token: "refresh-token", expires_in: 3600, token_type: "Bearer" });
   };
   try {
     const result = await handler(event("POST", "/api/v1/auth/token", {
@@ -187,7 +187,7 @@ test("public PKCE exchange forwards only the fixed Cognito client configuration"
     }));
 
     assert.equal(result.statusCode, 200, result.body);
-    assert.deepEqual(JSON.parse(result.body), { idToken: "id-token", expiresIn: 3600 });
+    assert.deepEqual(JSON.parse(result.body), { idToken: "id-token", refreshToken: "refresh-token", expiresIn: 3600 });
     assert.equal(upstream.url, "https://auth.example.com/oauth2/token");
     const form = new URLSearchParams(upstream.init.body);
     assert.equal(form.get("client_id"), "client-id");
@@ -197,6 +197,59 @@ test("public PKCE exchange forwards only the fixed Cognito client configuration"
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("refreshes a browser session with the fixed Cognito client configuration", async () => {
+  const originalFetch = globalThis.fetch;
+  let upstream;
+  globalThis.fetch = async (url, init) => {
+    upstream = { url, init };
+    return Response.json({ id_token: "renewed-id-token", expires_in: 86_400, token_type: "Bearer" });
+  };
+  try {
+    const result = await handler(event("POST", "/api/v1/auth/refresh", { refreshToken: "refresh-token" }));
+
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual(JSON.parse(result.body), { idToken: "renewed-id-token", expiresIn: 86_400 });
+    assert.equal(upstream.url, "https://auth.example.com/oauth2/token");
+    const form = new URLSearchParams(upstream.init.body);
+    assert.equal(form.get("grant_type"), "refresh_token");
+    assert.equal(form.get("client_id"), "client-id");
+    assert.equal(form.get("refresh_token"), "refresh-token");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("records a poop command as a combined pee and poop event", async () => {
+  const session = await handler(event("POST", "/api/v1/session"));
+  const setup = await handler(event("POST", "/api/v1/families/setup", { name: "우리 가족", children: [{ name: "첫째", birthOrder: 1 }] }));
+  assert.equal(session.statusCode, 200);
+  const workspace = JSON.parse(setup.body);
+
+  const result = await handler(event("POST", "/api/v1/events/diapers", { childId: workspace.children[0].id, diaperType: "POOP" }));
+
+  assert.equal(result.statusCode, 201, result.body);
+  assert.equal(JSON.parse(result.body).diaperType, "BOTH");
+});
+
+test("clearing a completed sleep end time makes the child sleep again", async () => {
+  await handler(event("POST", "/api/v1/session"));
+  const setup = await handler(event("POST", "/api/v1/families/setup", { name: "우리 가족", children: [{ name: "첫째", birthOrder: 1 }] }));
+  const workspace = JSON.parse(setup.body);
+  const completed = await handler(event("POST", "/api/v1/events/sleeps/start", {
+    childId: workspace.children[0].id,
+    startedAt: "2026-12-01T00:00:00.000Z",
+    endedAt: "2026-12-01T01:00:00.000Z",
+  }));
+  const sleep = JSON.parse(completed.body);
+
+  const updated = await handler(event("PATCH", `/api/v1/families/${workspace.family.id}/events/${sleep.id}`, { endedAt: null }));
+  const dashboard = await handler(event("GET", `/api/v1/families/${workspace.family.id}/dashboard/today`));
+
+  assert.equal(updated.statusCode, 200, updated.body);
+  assert.equal(JSON.parse(updated.body).endedAt, null);
+  assert.equal(JSON.parse(dashboard.body).children[0].currentState.sleep.status, "SLEEPING");
 });
 
 test("authenticated multipart audio is forwarded without exposing the API key", async () => {

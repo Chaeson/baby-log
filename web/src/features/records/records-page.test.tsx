@@ -102,6 +102,18 @@ describe("date timeline", () => {
     });
   });
 
+  it("records a poop entry together with pee", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [] });
+    render(<RecordsPage />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "수기 기록 추가" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "기록 종류" }), "DIAPER");
+    await user.selectOptions(screen.getByDisplayValue("소변"), "POOP");
+    await user.click(screen.getByRole("button", { name: "대소변 기록 저장" }));
+
+    expect(recordCare).toHaveBeenCalledWith(expect.objectContaining({ type: "DIAPER", diaperType: "BOTH" }));
+  });
+
   it("edits a feeding from the timeline and refreshes the records", async () => {
     vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [{ ...event("1", "a", "FEEDING"), burped: true, memo: "기존 메모" }] });
     render(<RecordsPage />);
@@ -120,6 +132,21 @@ describe("date timeline", () => {
       amountMl: 130, burped: true, memo: "수정한 메모",
     }));
     await waitFor(() => expect(loadTimeline).toHaveBeenCalledTimes(2));
+  });
+
+  it("reopens a completed sleep when its end time is cleared during editing", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [{
+      ...event("sleep-1", "a", "SLEEP"),
+      startedAt: "2026-09-07T05:00:00Z",
+      endedAt: "2026-09-07T06:00:00Z",
+    }] });
+    render(<RecordsPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "첫째 수면 수정" }));
+    fireEvent.change(screen.getByLabelText("수정 수면 종료 시각"), { target: { value: "" } });
+    await user.click(screen.getByRole("button", { name: "수정 저장" }));
+
+    expect(updateCareEvent).toHaveBeenCalledWith("family", "sleep-1", expect.objectContaining({ endedAt: null }));
   });
 
   it("requires confirmation before deleting a timeline record", async () => {
