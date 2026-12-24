@@ -113,6 +113,11 @@ export function DashboardShell({ initialData, onRecord, onRefresh, familyId, for
       `${child.name} ${kind === "pee" ? "소변" : "대변"}을 기록했어요`);
   }
 
+  function recordVomit(childId: string) {
+    const child = children.find((item) => item.childId === childId);
+    if (child) void save({ type: "VOMIT", childId }, `${child.name} 토함을 기록했어요`);
+  }
+
   function toggleSleep(childId: string) {
     const child = children.find((item) => item.childId === childId);
     if (!child) return;
@@ -132,14 +137,14 @@ export function DashboardShell({ initialData, onRecord, onRefresh, familyId, for
           <div>
             <div className="mb-2 flex items-center gap-2">
               <span className="text-xs font-extrabold tracking-[0.16em] text-accent-deep">
-                TWINLOG
+                BabyLog
               </span>
               <span className="rounded-full border border-line bg-surface/75 px-2 py-0.5 text-[10px] font-bold text-ink-muted">
                 가족 기록
               </span>
             </div>
             <h1 className="font-display text-[2rem] leading-none tracking-[-0.04em] text-ink">
-              오늘의 리듬
+              오늘의 기록
             </h1>
             <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-ink-muted">
               <CalendarDays className="size-3.5" aria-hidden="true" />
@@ -224,6 +229,7 @@ export function DashboardShell({ initialData, onRecord, onRefresh, familyId, for
                 disabled={pending || needsRefresh}
                 onFeeding={setFeedingChildId}
                 onDiaper={recordDiaper}
+                onVomit={recordVomit}
                 onSleep={toggleSleep}
               />
             ))}

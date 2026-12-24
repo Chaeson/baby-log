@@ -48,6 +48,14 @@ describe("care API boundary", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })));
     await expect(request("/families/missing")).rejects.toMatchObject({ status: 503 });
   });
+  it("shows a safe server explanation for an unavailable AI response", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ detail: "AI 답변이 완료되지 않았습니다. 질문을 조금 짧게 다시 시도해 주세요" }, { status: 503 })));
+    await expect(request("/families/family/ai/answers", { method: "POST", body: "{}" })).rejects.toThrow("질문을 조금 짧게");
+  });
+  it("does not expose a server detail outside the AI answer route", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ detail: "internal detail" }, { status: 503 })));
+    await expect(request("/families/family/events")).rejects.toThrow("서버에서 요청을 처리하지 못했어요");
+  });
   it("reports uncertain writes and never retries POST automatically", async () => {
     const fetcher = vi.fn().mockRejectedValue(new TypeError("network")); vi.stubGlobal("fetch", fetcher);
     await expect(recordCare({ type: "SLEEP_START", childId: "child" })).rejects.toThrow("다시 누르기 전에");

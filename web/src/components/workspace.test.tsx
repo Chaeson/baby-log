@@ -38,14 +38,14 @@ describe("family workspace", () => {
     expect(await screen.findByRole("row", { name: "분유 890ml 580ml" })).toBeInTheDocument();
     expect(screen.getByRole("row", { name: /마지막 분유.*150ml/ })).toBeInTheDocument();
   });
-  it("creates nothing automatically, then registers twins atomically", async () => {
+  it("starts a family without registering children by default", async () => {
     vi.mocked(setupFamily).mockResolvedValue({ family: workspace.family, children: [] });
     render(<WorkspaceProvider><Consumer /></WorkspaceProvider>);
     const submit = await screen.findByRole("button", { name: "가족 등록하고 시작" });
     expect(setupFamily).not.toHaveBeenCalled();
     await userEvent.setup().click(submit);
     expect(await screen.findByText("연결된 가족")).toBeInTheDocument();
-    expect(setupFamily).toHaveBeenCalledWith("우리 가족", [{ name: "첫째", birthOrder: 1 }, { name: "둘째", birthOrder: 2 }]);
+    expect(setupFamily).toHaveBeenCalledWith("우리 가족", []);
     expect(localStorage.getItem(FAMILY_STORAGE_KEY)).toBe(id);
   });
   it("restores a family, refreshes it and disconnects without deleting records", async () => {
@@ -68,12 +68,12 @@ describe("family workspace", () => {
     expect(await screen.findByText("연결된 가족")).toBeInTheDocument();
     expect(setupFamily).not.toHaveBeenCalled();
   });
-  it("shows registration errors and supports one or more children", async () => {
+  it("allows removing the last optional child and shows registration errors", async () => {
     vi.mocked(setupFamily).mockRejectedValue(new Error("등록 오류"));
     render(<WorkspaceProvider><Consumer /></WorkspaceProvider>);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "아이 추가" }));
-    await user.type(screen.getByRole("textbox", { name: "3번째 아이 이름" }), "셋째");
+    await user.type(screen.getByRole("textbox", { name: "1번째 아이 이름" }), "하늘");
     await user.click(screen.getByRole("button", { name: "마지막 아이 제외" }));
     await user.click(screen.getByRole("button", { name: "가족 등록하고 시작" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("등록 오류");

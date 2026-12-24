@@ -23,6 +23,11 @@ describe("date timeline", () => {
     expect(filterEvents(events, "ALL", "FEEDING").map((e) => e.id)).toEqual(["3"]);
   });
 
+  it("filters vomit records separately", () => {
+    const events = [event("1", "a", "VOMIT"), event("2", "b", "FEEDING")];
+    expect(filterEvents(events, "ALL", "VOMIT").map((e) => e.id)).toEqual(["1"]);
+  });
+
   it("uses a stable, distinct timeline accent for each child", () => {
     const children = [{ childId: "a", name: "첫째" }, { childId: "b", name: "둘째" }];
 
@@ -112,6 +117,17 @@ describe("date timeline", () => {
     await user.click(screen.getByRole("button", { name: "대소변 기록 저장" }));
 
     expect(recordCare).toHaveBeenCalledWith(expect.objectContaining({ type: "DIAPER", diaperType: "BOTH" }));
+  });
+
+  it("manually records a vomit with its occurrence time", async () => {
+    vi.mocked(loadTimeline).mockResolvedValue({ familyId: "family", from: "", to: "", events: [] });
+    render(<RecordsPage />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "수기 기록 추가" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "기록 종류" }), "VOMIT");
+    fireEvent.change(screen.getByLabelText("기록 시각"), { target: { value: "2026-09-07T10:30" } });
+    await user.click(screen.getByRole("button", { name: "토함 기록 저장" }));
+    expect(recordCare).toHaveBeenCalledWith({ type: "VOMIT", childId: "a", occurredAt: new Date("2026-09-07T10:30").toISOString() });
   });
 
   it("edits a feeding from the timeline and refreshes the records", async () => {

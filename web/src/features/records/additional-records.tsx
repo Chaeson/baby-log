@@ -99,18 +99,18 @@ export function AdditionalRecords({ familyId, childSummaries, from, to }: {
     </div>
     {panel !== "NONE" && <label className="block text-sm font-bold">아이<select className="field mt-2" value={childId} onChange={(event) => setChildId(event.target.value)}>{childOptions.map((child) => <option key={child.id} value={child.id}>{child.name}</option>)}</select></label>}
     {panel === "HEALTH" && <form className="space-y-3 rounded-2xl border border-line p-4" onSubmit={(event) => { event.preventDefault(); void submitHealth(event.currentTarget); }}>
-      <label className="block text-sm font-bold">종류<select className="field mt-2" value={kind} onChange={(event) => setKind(event.target.value as HealthKind)}><option value="TEMPERATURE">체온</option><option value="MEDICATION">투약</option><option value="SYMPTOM">증상</option></select></label>
+      <label className="block text-sm font-bold">종류<select className="field mt-2" value={kind} onChange={(event) => setKind(event.target.value as HealthKind)}><option value="TEMPERATURE">체온</option><option value="MEDICATION">투약 · 영양제</option><option value="SYMPTOM">증상</option></select></label>
       {kind === "TEMPERATURE" && <div className="grid grid-cols-2 gap-3">
         <label className="text-sm font-bold">체온 (℃)<input aria-label="체온" name="temperatureC" type="number" inputMode="decimal" min="30" max="45" step="0.1" required className="field mt-2" /></label>
         <label className="text-sm font-bold">측정 부위<select name="site" className="field mt-2"><option value="EAR">귀</option><option value="FOREHEAD">이마</option><option value="ARMPIT">겨드랑이</option><option value="OTHER">기타</option></select></label>
       </div>}
       {kind === "MEDICATION" && <div className="space-y-3">
-        <label className="block text-sm font-bold">약 이름<input name="medicationName" required maxLength={100} className="field mt-2" /></label>
-        <div className="grid grid-cols-2 gap-3"><label className="text-sm font-bold">투약량<input name="dose" type="number" min="0.001" step="0.001" required className="field mt-2" /></label><label className="text-sm font-bold">단위<select name="doseUnit" className="field mt-2"><option value="ML">ml</option><option value="MG">mg</option><option value="TABLET">정</option><option value="DROP">방울</option><option value="OTHER">기타</option></select></label></div>
+        <label className="block text-sm font-bold">약 · 영양제 이름<input name="medicationName" required maxLength={100} className="field mt-2" placeholder="예: 비타민 D" /></label>
+        <div className="grid grid-cols-2 gap-3"><label className="text-sm font-bold">투약 · 섭취량<input name="dose" type="number" min="0.001" step="0.001" required className="field mt-2" /></label><label className="text-sm font-bold">단위<select name="doseUnit" className="field mt-2"><option value="ML">ml</option><option value="MG">mg</option><option value="TABLET">정</option><option value="DROP">방울</option><option value="OTHER">기타</option></select></label></div>
       </div>}
       {kind === "SYMPTOM" && <label className="block text-sm font-bold">증상<input name="category" required maxLength={100} className="field mt-2" placeholder="예: 기침, 콧물" /></label>}
       <label className="block text-sm font-bold">메모<textarea aria-label="건강 메모" name="memo" maxLength={1000} className="field mt-2 min-h-20 resize-none" /></label>
-      <button className="action primary w-full" disabled={busy}>{kind === "TEMPERATURE" ? "체온" : kind === "MEDICATION" ? "투약" : "증상"} 기록하기</button>
+      <button className="action primary w-full" disabled={busy}>{kind === "TEMPERATURE" ? "체온" : kind === "MEDICATION" ? "투약 · 영양제" : "증상"} 기록하기</button>
     </form>}
     {panel === "GROWTH" && <form className="space-y-3 rounded-2xl border border-line p-4" onSubmit={(event) => { event.preventDefault(); void submitGrowth(event.currentTarget); }}>
       <label className="native-date-shell block min-w-0 overflow-hidden text-sm font-bold">측정일<input name="measuredOn" type="date" required max={seoulDate()} defaultValue={seoulDate()} className="field native-date-field mt-2 min-w-0 max-w-full" /></label>

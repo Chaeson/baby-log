@@ -19,7 +19,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const cancel = () => controller.abort();
   if (init.signal?.aborted) controller.abort();
   init.signal?.addEventListener("abort", cancel, { once: true });
-  const timeout = setTimeout(cancel, API_REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(cancel, path.endsWith("/ai/answers") ? 30_000 : API_REQUEST_TIMEOUT_MS);
   try {
     const response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
       ...init,
@@ -28,21 +28,30 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       signal: controller.signal,
     });
     if (!response.ok) {
+      const problem = await response.json().catch(() => null) as { detail?: unknown } | null;
       const messages: Record<number, string> = {
         401: "로그인이 만료됐어요. 새로고침 후 다시 로그인해 주세요.",
+        412: path.endsWith("/ai/answers") ? "설정 → AI · 음성 동의 및 계정 관리에서 가족 대표의 가족 AI 허용과 본인의 개인 AI 동의를 확인해 주세요." : "설정에서 음성 전송 동의를 확인해 주세요.",
+        423: "탈퇴 요청으로 계정 이용이 중지됐어요.",
         403: "이 가족의 기록에 접근할 권한이 없어요.",
-        429: "요청이 많아요. 잠시 후 다시 시도해 주세요.",
+        429: problem?.detail === "오늘 이용 횟수를 모두 사용했어요. 한국 시간 자정에 초기화돼요." ? problem.detail : "요청이 많아요. 잠시 후 다시 시도해 주세요.",
         400: "입력 내용과 날짜 범위를 확인해 주세요.",
         404: "가족 또는 기록을 찾지 못했어요. 가족 연결을 확인해 주세요.",
         409: "다른 보호자가 상태를 변경했을 수 있어요. 새로고침 후 확인해 주세요.",
       };
-      throw new ApiError(messages[response.status] ?? "서버에서 요청을 처리하지 못했어요. 잠시 후 다시 확인해 주세요.", response.status);
+      const isAiAnswerRequest = /^\/families\/[^/]+\/ai\/answers$/.test(path);
+      const isVoiceRecordRequest = /^\/families\/[^/]+\/(voice\/parse|care-batches)$/.test(path);
+      const isCameraRequest = /^\/families\/[^/]+\/cameras(?:\/[^/]+)?$/.test(path);
+      const safeDetail = typeof problem?.detail === "string" ? problem.detail.trim() : "";
+      const detail = ([503,429].includes(response.status) && isAiAnswerRequest) || ([400, 409].includes(response.status) && (isVoiceRecordRequest || isCameraRequest)) ? safeDetail : "";
+      throw new ApiError(detail || messages[response.status] || "서버에서 요청을 처리하지 못했어요. 잠시 후 다시 확인해 주세요.", response.status);
     }
     if (response.status === 204) return undefined as T;
     return await response.json() as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
     if (init.signal?.aborted) throw error;
+    if (path.endsWith("/ai/answers")) throw new ApiError("답변을 받지 못했어요. 잠시 후 다시 질문해 주세요.", 0);
     throw new ApiError(["POST", "PATCH", "DELETE"].includes(init.method ?? "")
       ? "저장 결과를 확인하지 못했어요. 다시 누르기 전에 기록을 새로고침해 주세요."
       : "서버에 연결하지 못했어요. 서버 실행 상태를 확인하고 다시 시도해 주세요.", 0);
@@ -53,7 +62,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 }
 
 export type Family = { id: string; name: string };
-export type Child = { id: string; name: string; birthOrder: number; birthDate?: string };
+export type Child = { id: string; name: string; nickname?: string | null; birthOrder: number; birthDate?: string | null };
 export type ChildInput = { name: string; birthOrder: number; birthDate?: string };
 type TodayResponse = {
   familyId: string; date: string; generatedAt: string;
@@ -91,10 +100,15 @@ export async function loadWorkspace(familyId: string, signal?: AbortSignal) {
 
 export const setupFamily = (name: string, children: ChildInput[]) =>
   request<{ family: Family; children: Child[] }>("/families/setup", { method: "POST", body: JSON.stringify({ name, children }) });
+export const loadChildren = (familyId: string, signal?: AbortSignal) =>
+  request<Child[]>(`/families/${encodeURIComponent(familyId)}/children`, { signal });
+export const updateChildBirthDate = (familyId: string, childId: string, birthDate: string | null) =>
+  request<Child>(`/families/${encodeURIComponent(familyId)}/children/${encodeURIComponent(childId)}`, { method: "PATCH", body: JSON.stringify({ birthDate }) });
 
 export type CareCommand =
   | { type: "FEEDING"; childId: string; amountMl: number; occurredAt?: string; burped?: boolean; memo?: string }
   | { type: "DIAPER"; childId: string; diaperType: "PEE" | "POOP" | "BOTH"; occurredAt?: string; memo?: string }
+  | { type: "VOMIT"; childId: string; occurredAt?: string; memo?: string }
   | { type: "SLEEP_START"; childId: string; startedAt?: string; endedAt?: string; memo?: string }
   | { type: "SLEEP_END"; sleepId: string; endedAt?: string };
 
@@ -105,14 +119,14 @@ export function recordCare(command: CareCommand) {
     const body = command.endedAt ? { endedAt: command.endedAt } : {};
     return request<CareRecord>(`/events/sleeps/${encodeURIComponent(command.sleepId)}/end`, { method: "POST", body: JSON.stringify(body) });
   }
-  const paths = { FEEDING: "feedings", DIAPER: "diapers", SLEEP_START: "sleeps/start" };
+  const paths = { FEEDING: "feedings", DIAPER: "diapers", VOMIT: "vomits", SLEEP_START: "sleeps/start" };
   const { type, ...body } = command;
   return request<CareRecord>(`/events/${paths[type]}`, { method: "POST", body: JSON.stringify(body) });
 }
 
 export type TimelineEvent = {
   id: string; childId: string; childName: string;
-  eventType: "FEEDING" | "DIAPER" | "SLEEP";
+  eventType: "FEEDING" | "DIAPER" | "SLEEP" | "VOMIT";
   occurredAt: string; startedAt: string | null; endedAt: string | null;
   amountMl: number | null; diaperType: "PEE" | "POOP" | "BOTH" | null; memo: string | null; burped: boolean | null;
 };
@@ -140,10 +154,15 @@ export type Insights = { from: string; to: string; generatedAt: string; children
 export const loadInsights = (familyId: string, days: number, signal?: AbortSignal) =>
   request<Insights>(`/families/${encodeURIComponent(familyId)}/insights?${new URLSearchParams({ days: String(days), zoneId: ZONE_ID })}`, { signal });
 
-export type ArchivedAiAnswer = { answer: string; sources: string[] };
-export type ArchivedAiQuestion = { scope: "CHILD" | "FAMILY"; childId?: string; question: string; days?: number };
-export const askArchivedAi = (familyId: string, input: ArchivedAiQuestion) =>
-  request<ArchivedAiAnswer>(`/families/${encodeURIComponent(familyId)}/ai/answers`, { method: "POST", body: JSON.stringify(input) });
+export type LiveAiAnswer = { answer: string; sources: string[]; mode?: "local" | "low" | "medium" | "high" };
+export type AiTurn = { at: number; question: string; answer: string };
+export function loadAiTurns(familyId: string, childId: string | null, signal: AbortSignal) {
+  const query = childId ? "?childId=" + encodeURIComponent(childId) : "";
+  return request<{ turns: AiTurn[] }>(`/families/${encodeURIComponent(familyId)}/ai/answers${query}`, { signal });
+}
+export type LiveAiQuestion = { scope: "CHILD" | "FAMILY"; childId?: string; question: string; days?: number };
+export const askLiveAi = (familyId: string, input: LiveAiQuestion) =>
+  request<LiveAiAnswer>(`/families/${encodeURIComponent(familyId)}/ai/answers`, { method: "POST", body: JSON.stringify(input) });
 
 export type FormulaProduct = {
   id: string; name: string; canWeightG: number; scoopWeightG: number; waterMlPerScoop: number;
@@ -172,3 +191,21 @@ export type GrowthMeasurement = {
 export type GrowthHistory = { familyId: string; childId: string; measurements: GrowthMeasurement[] };
 export const loadGrowthHistory = (familyId: string, childId: string, signal?: AbortSignal) =>
   request<GrowthHistory>(`/families/${encodeURIComponent(familyId)}/growth-measurements?${new URLSearchParams({ childId })}`, { signal });
+
+export type SupplementReminder = { id: string; name: string; times: string[]; enabled: boolean };
+export type ChildNotificationSettings = {
+  feeding: { enabled: boolean; intervalMinutes: number };
+  health: { pee: boolean; poop: boolean };
+  supplements: SupplementReminder[];
+};
+export type NotificationSettings = {
+  familyId: string;
+  pushAvailable: boolean;
+  children: Record<string, ChildNotificationSettings>;
+};
+export const loadNotificationSettings = (familyId: string, signal?: AbortSignal) =>
+  request<NotificationSettings>(`/families/${encodeURIComponent(familyId)}/notification-settings`, { signal });
+export const saveNotificationSettings = (familyId: string, children: NotificationSettings["children"]) =>
+  request<NotificationSettings>(`/families/${encodeURIComponent(familyId)}/notification-settings`, { method: "PUT", body: JSON.stringify({ children }) });
+export const registerPushDevice = (familyId: string, input: { deviceId: string; token: string; platform: string }) =>
+  request<{ enabled: boolean; registered: boolean }>(`/families/${encodeURIComponent(familyId)}/push-devices`, { method: "POST", body: JSON.stringify(input) });

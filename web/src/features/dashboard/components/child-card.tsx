@@ -1,4 +1,4 @@
-import { Baby, Droplets, Milk, MoonStar, Sun } from "lucide-react";
+import { Baby, Droplets, Milk, MoonStar, RotateCcw, Sun } from "lucide-react";
 import type { ChildDashboard, DiaperKind } from "@/lib/dashboard";
 import { formatElapsed } from "@/lib/dashboard";
 
@@ -30,6 +30,7 @@ type ChildCardProps = {
   clockNow: number;
   onFeeding: (childId: string) => void;
   onDiaper: (childId: string, kind: DiaperKind) => void;
+  onVomit: (childId: string) => void;
   onSleep: (childId: string) => void;
   disabled?: boolean;
 };
@@ -39,6 +40,7 @@ export function ChildCard({
   clockNow,
   onFeeding,
   onDiaper,
+  onVomit,
   onSleep,
   disabled = false,
 }: ChildCardProps) {
@@ -103,7 +105,7 @@ export function ChildCard({
         </div>
       </header>
 
-      <fieldset disabled={disabled} className="grid grid-cols-4 gap-2 disabled:opacity-50" aria-label={`${child.name} 빠른 기록`}>
+      <fieldset disabled={disabled} className="grid grid-cols-5 gap-2 disabled:opacity-50" aria-label={`${child.name} 빠른 기록`}>
         <button
           type="button"
           className={actionClass}
@@ -132,6 +134,15 @@ export function ChildCard({
             ●
           </span>
           대변
+        </button>
+        <button
+          type="button"
+          className={actionClass}
+          onClick={() => onVomit(child.childId)}
+          aria-label={`${child.name} 토함 기록`}
+        >
+          <RotateCcw className="size-5 text-accent-deep" aria-hidden="true" />
+          토함
         </button>
         <button
           type="button"

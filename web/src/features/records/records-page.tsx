@@ -9,7 +9,7 @@ import { AdditionalRecords } from "./additional-records";
 import { ManualRecordForm } from "./manual-record-form";
 import { RecordActions } from "./record-actions";
 
-export type EventFilter = "ALL" | "FEEDING" | "SLEEP" | "PEE" | "POOP";
+export type EventFilter = "ALL" | "FEEDING" | "SLEEP" | "PEE" | "POOP" | "VOMIT";
 const timelineAccents = ["bg-sage", "bg-[#8d78a8]", "bg-[#588da8]", "bg-accent"] as const;
 
 export function timelineAccentClass(childId: string, children: readonly { childId: string }[]) {
@@ -53,7 +53,7 @@ export function RecordsPage() {
       <label className="native-date-shell block min-w-0 overflow-hidden text-sm font-bold">날짜 선택<input aria-label="날짜 선택" type="date" value={date} max={seoulDate()} className="field native-date-field mt-2 min-w-0 max-w-full" onChange={(e) => { if (e.target.value) { setDate(e.target.value); setDays(1); } }} /></label>
       <div className="grid grid-cols-2 gap-3">
         <label className="text-sm font-bold">아이<select className="field mt-2" value={child} onChange={(e) => setChild(e.target.value)}><option value="ALL">전체 아이</option>{dashboard.children.map((item) => <option key={item.childId} value={item.childId}>{item.name}</option>)}</select></label>
-        <label className="text-sm font-bold">기록 종류<select aria-label="필터 기록 종류" className="field mt-2" value={type} onChange={(e) => setType(e.target.value as EventFilter)}>{Object.entries({ ALL: "전체 기록", FEEDING: "분유", SLEEP: "수면", PEE: "소변", POOP: "대변" }).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="text-sm font-bold">기록 종류<select aria-label="필터 기록 종류" className="field mt-2" value={type} onChange={(e) => setType(e.target.value as EventFilter)}>{Object.entries({ ALL: "전체 기록", FEEDING: "분유", SLEEP: "수면", PEE: "소변", POOP: "대변", VOMIT: "토함" }).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       </div>
       <p className="text-sm text-ink-muted">{shiftDate(date, 1 - days)} ~ {date} · 서울 시간 · {events.length}개 기록</p>
     </section>
@@ -65,7 +65,7 @@ export function RecordsPage() {
       <h2 className="mb-3 font-bold">{day}</h2>
       <ol className="space-y-3">{records.map((event) => <li key={event.id} className="panel flex gap-3">
         <div className={`w-1 shrink-0 rounded-full ${timelineAccentClass(event.childId, dashboard.children)}`} aria-hidden="true" />
-        <div className="min-w-0 flex-1"><p className="font-bold">{event.childName} · {event.eventType === "FEEDING" ? `분유 ${event.amountMl}ml` : event.eventType === "SLEEP" ? "수면" : event.diaperType === "BOTH" ? "소변 · 대변" : event.diaperType === "PEE" ? "소변" : "대변"}</p>
+        <div className="min-w-0 flex-1"><p className="font-bold">{event.childName} · {event.eventType === "FEEDING" ? `분유 ${event.amountMl}ml` : event.eventType === "SLEEP" ? "수면" : event.eventType === "VOMIT" ? "토함" : event.diaperType === "BOTH" ? "소변 · 대변" : event.diaperType === "PEE" ? "소변" : "대변"}</p>
           <p className="mt-1 text-sm text-ink-muted"><time dateTime={event.occurredAt}>{recordTime(event.occurredAt)}</time>{event.eventType === "SLEEP" && ` ~ ${event.endedAt ? recordTime(event.endedAt) : "수면 중"}`}</p>
           {event.eventType === "FEEDING" && event.burped != null && <p className="mt-2 text-sm">트림 {event.burped ? "완료" : "미완료"}</p>}
           {event.memo && <p className="mt-2 whitespace-pre-wrap text-sm">{event.memo}</p>}

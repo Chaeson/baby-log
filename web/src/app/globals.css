@@ -19,7 +19,8 @@
 }
 
 input.native-date-field[type="date"],
-input.native-date-field[type="datetime-local"] {
+input.native-date-field[type="datetime-local"],
+input.native-date-field[type="time"] {
   -webkit-appearance: none;
   appearance: none;
   display: block;
@@ -28,6 +29,8 @@ input.native-date-field[type="datetime-local"] {
   min-inline-size: 0;
   max-inline-size: 100%;
   overflow: hidden;
+  box-sizing: border-box;
+  flex: 0 1 auto;
 }
 
 input.native-date-field::-webkit-date-and-time-value,
@@ -72,8 +75,8 @@ input.native-date-field::-webkit-calendar-picker-indicator {
   --color-accent-deep: var(--accent-deep);
   --color-sage: var(--sage);
   --color-sage-deep: var(--sage-deep);
-  --font-sans: var(--font-noto-sans-kr);
-  --font-display: var(--font-gowun-dodum);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
 }
 
 * {
@@ -83,6 +86,7 @@ input.native-date-field::-webkit-calendar-picker-indicator {
 html {
   background: var(--canvas);
   color: var(--ink);
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -94,13 +98,26 @@ body {
     radial-gradient(circle at 92% 20%, rgb(108 148 131 / 12%), transparent 27rem),
     var(--canvas);
   color: var(--ink);
-  font-family: var(--font-noto-sans-kr), sans-serif;
+  font-family: var(--font-sans);
   text-rendering: optimizeLegibility;
+  -webkit-text-size-adjust: 100%;
 }
 
 button,
 input {
   font: inherit;
+}
+
+/* iOS Safari/WKWebView zooms the page when a focused field renders below
+   16px. Labels often use smaller text, so explicitly size controls and keep
+   their touch gestures from becoming page gestures. Text selection/editing
+   inside the controls remains enabled. */
+input,
+textarea,
+select {
+  font-size: 16px !important;
+  touch-action: manipulation;
+  -webkit-user-drag: none;
 }
 
 button {
@@ -122,6 +139,76 @@ button {
 
 .safe-bottom {
   padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+.camera-viewer-page {
+  max-width: none;
+  padding-bottom: 1rem;
+}
+
+.camera-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.camera-viewer-video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 72vh;
+}
+
+.camera-viewer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.camera-orientation-hint {
+  border-radius: 0.75rem;
+  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+@media (orientation: landscape) and (max-height: 600px) {
+  .camera-viewer-page {
+    height: calc(100vh - 0.5rem);
+    padding: 0.5rem;
+    overflow: hidden;
+  }
+
+  .camera-viewer {
+    display: grid;
+    height: 100%;
+    grid-template-columns: minmax(0, 1fr) 12rem;
+    grid-template-rows: auto auto 1fr;
+    align-items: center;
+    gap: 0.4rem 0.8rem;
+  }
+
+  .camera-viewer h1,
+  .camera-viewer > [role="status"],
+  .camera-viewer > [role="alert"] {
+    grid-column: 1;
+  }
+
+  .camera-viewer-video {
+    grid-column: 1;
+    grid-row: 3;
+    width: 100%;
+    height: 100%;
+    max-height: calc(100vh - 5rem);
+    aspect-ratio: auto;
+  }
+
+  .camera-viewer-actions {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    flex-direction: column;
+  }
 }
 
 .sheet-enter {

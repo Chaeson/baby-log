@@ -1,56 +1,235 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
+import { WithdrawalReceipt, WithdrawalStatus } from "./withdrawal";
+import { PolicyLink } from "./support";
 import { API_BASE_URL, FAMILY_STORAGE_KEY } from "@/lib/api";
-import { authHeaders, finishLogin, prepareLoginUrl, restoreLogin } from "@/lib/auth";
+import { authHeaders, finishLogin, isNativeApp, isNativeAuthCallback, logout, openLoginUrl, prepareLoginUrl, restoreLogin } from "@/lib/auth";
+
+type GateScreen = "checking" | "login" | "error" | "withdrawn";
 
 export function AuthGate({ children }: { children: ReactNode }) {
+  const [receipt,setReceipt] = useState("");
+  useEffect(() => {
+    const received = (event: Event) => setReceipt((event as CustomEvent<string>).detail);
+    window.addEventListener("babylog-withdrawn", received);
+    return () => window.removeEventListener("babylog-withdrawn", received);
+  }, []);
   const [ready, setReady] = useState(false);
-  const [message, setMessage] = useState("로그인 상태를 확인하고 있어요…");
+  const [screen, setScreen] = useState<GateScreen>("checking");
+  const [message, setMessage] = useState("");
   const [loginUrl, setLoginUrl] = useState("");
+  const [nativeApp, setNativeApp] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     let active = true;
-    async function showLogin(nextMessage: string) {
-      const url = await prepareLoginUrl();
-      if (active) {
-        setLoginUrl(url);
-        setMessage(nextMessage);
-      }
-    }
-    async function check() {
-      const config = await fetch(`${API_BASE_URL}/api/v1/session/config`, { cache: "no-store" });
-      if (!config.ok) throw new Error("서버 연결을 확인해 주세요.");
-      const settings = await config.json();
-      if (settings.authenticationRequired === false) { if (active) setReady(true); return; }
-      if (settings.authenticationRequired !== true) throw new Error("서버 로그인 설정을 확인할 수 없어요.");
-      await finishLogin();
-      if (!await restoreLogin()) {
-        await showLogin("로그인하고 우리 가족 기록을 시작하세요.");
+    let removeNativeListener: (() => Promise<void>) | undefined;
+    const handledCallbacks = new Set<string>();
+
+    async function loadAuthenticatedSession() {
+      const response = await fetch(`${API_BASE_URL}/api/v1/session`, { method: "POST", headers: authHeaders() });
+      if (!active) return;
+      if (response.status === 423) {
+        setReady(false);
+        setLoginUrl("");
+        setMessage("탈퇴 및 삭제 요청이 접수되어 계정 이용이 중지됐어요. 다른 아이디로 로그인해 주세요.");
+        setScreen("withdrawn");
         return;
       }
-      const response = await fetch(`${API_BASE_URL}/api/v1/session`, { method: "POST", headers: authHeaders() });
-      if (!response.ok) throw new Error("로그인을 다시 진행해 주세요.");
+      if (response.status === 401 || response.status === 403) throw new Error("로그인 세션이 만료됐어요. 다시 로그인해 주세요.");
+      if (!response.ok) throw new Error("서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");
       const session = await response.json();
       if (session.familyId) localStorage.setItem(FAMILY_STORAGE_KEY, session.familyId);
       else localStorage.removeItem(FAMILY_STORAGE_KEY);
       if (active) setReady(true);
     }
-    void check().catch(async error => {
+
+    let logoutWarning = "";
+    async function showLogin(prompt = "로그인하고 가족의 기록을 이어서 확인하세요.") {
+      const url = await prepareLoginUrl();
       if (!active) return;
-      const browserMessage = error instanceof Error ? error.message : "";
-      const nextMessage = browserMessage === "Failed to fetch" || browserMessage === "Load failed"
-        ? "로그인 연결이 중단됐어요. 다시 시도해 주세요."
-        : browserMessage || "로그인 연결을 다시 시도해 주세요.";
-      try {
-        await showLogin(nextMessage);
-      } catch {
-        if (active) setMessage("로그인 연결 설정을 확인해 주세요.");
+      setLoginUrl(url);
+      setMessage(logoutWarning || prompt);
+      setScreen("login");
+    }
+
+    function onLogout() {
+      logoutWarning = "";
+      window.scrollTo(0, 0);
+      setReady(false);
+      setReceipt("");
+      setScreen("checking");
+      setLoginUrl("");
+      try { localStorage.removeItem(FAMILY_STORAGE_KEY); } catch { /* Storage may be unavailable. */ }
+      void showLogin().catch(() => {
+        if (!active) return;
+        setMessage("로그인 화면을 준비하지 못했어요. 다시 시도해 주세요.");
+        setScreen("error");
+      });
+    }
+
+    function onLogoutError() {
+      logoutWarning = "앱에서 로그아웃했지만 브라우저에는 로그인 정보가 남아 있을 수 있어요.";
+      setMessage(logoutWarning);
+    }
+
+    async function handleNativeCallback(url: string) {
+      if (handledCallbacks.has(url) || !(await isNativeAuthCallback(url))) return;
+      const params = new URL(url).searchParams;
+      // Cognito returns the same bare callback URL on every logout.
+      if (params.has("code") || params.has("error")) handledCallbacks.add(url);
+      const { Browser } = await import("@capacitor/browser");
+      await Browser.close().catch(() => undefined);
+      if (!params.has("code") && !params.has("error")) return;
+      if (!params.has("code")) {
+        await finishLogin(url);
+        await showLogin("로그인이 완료되지 않았어요. 다시 시도해 주세요.");
+        return;
       }
-    });
-    return () => { active = false; };
-  }, []);
+      logoutWarning = "";
+      await finishLogin(url);
+      if (!await restoreLogin()) {
+        await showLogin("로그인 정보를 확인하지 못했어요. 다시 로그인해 주세요.");
+        return;
+      }
+      await loadAuthenticatedSession();
+    }
+
+    async function check() {
+      setScreen("checking");
+      setMessage("");
+      setLoginUrl("");
+      try {
+        if (await isNativeApp()) {
+          if (active) setNativeApp(true);
+          const { App } = await import("@capacitor/app");
+          const listener = await App.addListener("appUrlOpen", ({ url }) => {
+            void handleNativeCallback(url).catch(error => {
+              if (active) {
+                setMessage(error instanceof Error ? error.message : "로그인을 완료하지 못했어요.");
+                setScreen("error");
+              }
+            });
+          });
+          removeNativeListener = () => listener.remove();
+          if (attempt === 0) {
+            const launch = await App.getLaunchUrl();
+            if (launch?.url) await handleNativeCallback(launch.url);
+          }
+        }
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8_000);
+        let config: Response;
+        try { config = await fetch(`${API_BASE_URL}/api/v1/session/config`, { cache: "no-store", signal: controller.signal }); }
+        finally { clearTimeout(timeout); }
+        if (!config.ok) throw new Error("서비스에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.");
+        const settings = await config.json();
+        if (settings.authenticationRequired === false) {
+          if (active) setReady(true);
+          return;
+        }
+        if (settings.authenticationRequired !== true) throw new Error("로그인 설정을 확인하지 못했어요. 다시 시도해 주세요.");
+
+        await finishLogin();
+        if (!await restoreLogin()) {
+          await showLogin();
+          return;
+        }
+        await loadAuthenticatedSession();
+      } catch (error) {
+        if (!active) return;
+        const detail = error instanceof Error ? error.message : "로그인 상태를 확인하지 못했어요.";
+        if (detail.includes("다시 로그인") || detail.includes("로그인이 취소")) {
+          try { await showLogin(detail); return; } catch { /* Show the retry screen below. */ }
+        }
+        setMessage(detail === "Failed to fetch" || detail === "Load failed"
+          ? "인터넷 연결이 불안정해요. 연결을 확인한 뒤 다시 시도해 주세요."
+          : detail);
+        setScreen("error");
+      }
+    }
+
+    window.addEventListener("babylog-logout", onLogout);
+    window.addEventListener("babylog-logout-error", onLogoutError);
+    void check();
+    return () => {
+      active = false;
+      window.removeEventListener("babylog-logout", onLogout);
+      window.removeEventListener("babylog-logout-error", onLogoutError);
+      void removeNativeListener?.();
+    };
+  }, [attempt]);
+
+  if (receipt) return <WithdrawalReceipt receipt={receipt} />;
   if (ready) return children;
-  return <main className="page space-y-5"><h1 className="text-3xl font-bold">우리 가족의 육아 기록</h1><p role="status">{message}</p>{loginUrl
-    ? <a className="action primary" href={loginUrl}>이메일로 로그인 / 가입</a>
-    : <button className="action primary" disabled>로그인 준비 중…</button>}</main>;
+  const isToyGame = process.env.NEXT_PUBLIC_PRODUCT === "toygame";
+  const title = isToyGame ? "TOYGAME" : "BabyLog";
+  const tagline = isToyGame ? "잠깐의 여유, 가볍게 한 판" : "기록하는 시간은 줄이고\n아이를 기억하는 시간은 늘리고";
+
+  async function beginLogin() {
+    if (!loginUrl) return;
+    try {
+      await openLoginUrl(loginUrl);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "로그인을 시작하지 못했어요.");
+      setScreen("error");
+    }
+  }
+
+  return (
+    <main className="flex min-h-[100dvh] flex-col bg-canvas text-ink">
+      <header className="relative overflow-hidden rounded-b-[2rem] bg-ink px-6 pb-10 pt-[max(3.5rem,env(safe-area-inset-top))] text-surface">
+        <div className="pointer-events-none absolute -right-12 -top-16 size-56 rounded-full bg-sage/30 blur-3xl" aria-hidden="true" />
+        <div className="relative mx-auto w-full max-w-md">
+          <div className="mb-8 inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-sm font-bold tracking-wide">
+            <span className="grid size-6 place-items-center rounded-full bg-accent text-xs text-white" aria-hidden="true">B</span>
+            {title}
+          </div>
+          <h1 className="whitespace-pre-line text-[1.8rem] font-bold leading-tight tracking-tight">{tagline}</h1>
+          {!isToyGame && <p className="mt-3 text-sm leading-6 text-white/75">오늘의 기록을 가족과 함께 이어가세요.</p>}
+        </div>
+      </header>
+
+      <section className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-5 py-8" aria-live="polite">
+        {screen === "checking" && (
+          <div className="rounded-3xl border border-line bg-surface p-6 text-center shadow-sm">
+            <span className="mx-auto mb-5 block size-10 animate-spin rounded-full border-4 border-line border-t-sage" aria-hidden="true" />
+            <h2 className="text-lg font-bold">가족 기록을 준비하고 있어요</h2>
+            <p className="mt-2 text-sm leading-6 text-ink-muted">잠시만 기다려 주세요.</p>
+          </div>
+        )}
+
+        {screen === "login" && (
+          <div className="rounded-3xl border border-line bg-surface p-6 shadow-sm">
+            <p className="text-sm font-bold text-sage-deep">다시 오셨군요</p>
+            <h2 className="mt-2 text-xl font-bold">가족 기록을 계속해 볼까요?</h2>
+            <p className="mt-2 text-sm leading-6 text-ink-muted">{message}</p>
+            {nativeApp
+              ? <button className="action primary mt-6 min-h-14 w-full rounded-2xl text-base" onClick={() => void beginLogin()}>로그인하고 시작하기</button>
+              : <a className="action primary mt-6 min-h-14 w-full rounded-2xl text-base" href={loginUrl}>로그인하고 시작하기</a>}
+            <p className="mt-3 text-center text-xs leading-5 text-ink-muted">안전한 이메일 로그인으로 가족 기록을 보호해요.</p>
+          </div>
+        )}
+
+        {(screen === "error" || screen === "withdrawn") && (
+          <div className="rounded-3xl border border-line bg-surface p-6 shadow-sm">
+            <h2 className="text-xl font-bold">{screen === "withdrawn" ? "이 계정은 이용이 중지됐어요" : "연결을 확인해 주세요"}</h2>
+            <p className="mt-2 text-sm leading-6 text-ink-muted">{message}</p>
+            <button className="action primary mt-6 min-h-14 w-full rounded-2xl text-base" onClick={() => setAttempt(value => value + 1)}>다시 시도</button>
+            {screen === "withdrawn" && (
+              <button className="action mt-3 min-h-14 w-full rounded-2xl text-base" onClick={logout}>
+                다른 아이디로 로그인
+              </button>
+            )}
+            {loginUrl && nativeApp && <button className="action mt-3 min-h-14 w-full rounded-2xl text-base" onClick={() => void beginLogin()}>로그인 화면 열기</button>}
+            {loginUrl && !nativeApp && <a className="action mt-3 min-h-14 w-full rounded-2xl text-base" href={loginUrl}>로그인 화면 열기</a>}
+          </div>
+        )}
+
+        {!isToyGame && <div className="mt-6 text-center"><PolicyLink />{screen !== "checking" && <WithdrawalStatus />}</div>}
+      </section>
+    </main>
+  );
 }

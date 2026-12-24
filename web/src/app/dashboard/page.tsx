@@ -4,8 +4,14 @@ import { DashboardShell } from "@/features/dashboard/components/dashboard-shell"
 import { useWorkspace } from "@/components/workspace";
 import { request, type CareCommand } from "@/lib/api";
 import type { Candidate } from "@/features/dashboard/components/voice-record-form";
+import { ToyGameHome } from "@/features/toygame/toygame-home";
 
 export default function DashboardPage() {
+  if (process.env.NEXT_PUBLIC_PRODUCT === "toygame") return <ToyGameHome />;
+  return <TwinLogDashboardPage />;
+}
+
+function TwinLogDashboardPage() {
   const { family, dashboard, formulaInventory, refresh } = useWorkspace();
   async function record(command: CareCommand) {
     let events: Candidate[];

@@ -12,6 +12,7 @@ function localDateTime(instant: string) {
 export function careLabel(event: TimelineEvent) {
   if (event.eventType === "FEEDING") return "분유";
   if (event.eventType === "SLEEP") return "수면";
+  if (event.eventType === "VOMIT") return "토함";
   if (event.diaperType === "BOTH") return "대소변";
   return event.diaperType === "PEE" ? "소변" : "대변";
 }
@@ -47,6 +48,8 @@ export function RecordActions({ familyId, event, onChanged }: {
       input = { occurredAt: new Date(occurredAt).toISOString(), amountMl, burped: burp ? burp === "yes" : null, memo: note };
     } else if (event.eventType === "DIAPER") {
       input = { occurredAt: new Date(occurredAt).toISOString(), diaperType, memo: note };
+    } else if (event.eventType === "VOMIT") {
+      input = { occurredAt: new Date(occurredAt).toISOString(), memo: note };
     } else {
       const startedAt = new Date(occurredAt).toISOString();
       const end = endedAt ? new Date(endedAt).toISOString() : undefined;

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BabyLog</string>
+    <string name="title_activity_main">BabyLog</string>
+    <string name="package_name">link.chaeson.babylog</string>
+    <string name="custom_url_scheme">link.chaeson.babylog</string>
+</resources>

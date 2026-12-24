@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BarChart3, History, LayoutDashboard, MessageCircle, Settings } from "lucide-react";
+import { BarChart3, History, LayoutDashboard, MessageCircle, Settings, Video } from "lucide-react";
 
 const items = [
   { href: "/dashboard", label: "오늘", icon: LayoutDashboard },
   { href: "/records", label: "기록", icon: History },
   { href: "/insights", label: "인사이트", icon: BarChart3 },
   { href: "/ai", label: "AI", icon: MessageCircle },
+  { href: "/camera", label: "홈캠", icon: Video },
   { href: "/settings", label: "설정", icon: Settings },
 ];
 

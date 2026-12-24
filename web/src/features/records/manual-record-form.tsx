@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import type { ChildDashboard } from "@/lib/dashboard";
 import { recordCare } from "@/lib/api";
 
-type ManualKind = "FEEDING" | "DIAPER" | "SLEEP";
+type ManualKind = "FEEDING" | "DIAPER" | "SLEEP" | "VOMIT";
 type Burp = "" | "yes" | "no";
 
 function localDateTime(date = new Date()) {
@@ -62,6 +62,9 @@ export function ManualRecordForm({ childSummaries, onSaved }: {
         ...(note ? { memo: note } : {}),
       };
       label = recordedDiaperType === "PEE" ? "소변" : "대소변";
+    } else if (kind === "VOMIT") {
+      command = { type: "VOMIT" as const, childId, occurredAt: new Date(occurredAt).toISOString(), ...(note ? { memo: note } : {}) };
+      label = "토함";
     } else {
       const startedAt = new Date(sleepStartedAt).toISOString();
       const endedAt = new Date(sleepEndedAt).toISOString();
@@ -101,7 +104,7 @@ export function ManualRecordForm({ childSummaries, onSaved }: {
     {open && <form className="space-y-4 rounded-2xl border border-line p-4" onSubmit={submit}>
       <div className="grid grid-cols-2 gap-3">
         <label className="text-sm font-bold">기록할 아이<select aria-label="기록할 아이" className="field mt-2" value={childId} onChange={(event) => setChildId(event.target.value)}>{childSummaries.map((child) => <option key={child.childId} value={child.childId}>{child.name}</option>)}</select></label>
-        <label className="text-sm font-bold">기록 종류<select aria-label="기록 종류" className="field mt-2" value={kind} onChange={(event) => { setKind(event.target.value as ManualKind); setMessage(null); setError(null); }}><option value="FEEDING">분유</option><option value="DIAPER">대소변</option><option value="SLEEP">수면</option></select></label>
+        <label className="text-sm font-bold">기록 종류<select aria-label="기록 종류" className="field mt-2" value={kind} onChange={(event) => { setKind(event.target.value as ManualKind); setMessage(null); setError(null); }}><option value="FEEDING">분유</option><option value="DIAPER">대소변</option><option value="SLEEP">수면</option><option value="VOMIT">토함</option></select></label>
       </div>
 
       {kind === "SLEEP" ? <div className="grid min-w-0 gap-3 sm:grid-cols-2">
@@ -122,7 +125,7 @@ export function ManualRecordForm({ childSummaries, onSaved }: {
       <label className="block text-sm font-bold">메모 <span className="font-normal text-ink-muted">(선택)</span><textarea aria-label="육아 기록 메모" maxLength={1000} className="field mt-2 min-h-20 resize-none" value={memo} onChange={(event) => setMemo(event.target.value)} /></label>
       {error && <p role="alert" className="text-sm text-accent-deep">{error}</p>}
       {message && <p role="status" className="text-sm font-semibold">{message}</p>}
-      <button className="action primary w-full" disabled={busy}>{busy ? "저장 중…" : `${kind === "FEEDING" ? "분유" : kind === "DIAPER" ? "대소변" : "수면"} 기록 저장`}</button>
+      <button className="action primary w-full" disabled={busy}>{busy ? "저장 중…" : `${kind === "FEEDING" ? "분유" : kind === "DIAPER" ? "대소변" : kind === "VOMIT" ? "토함" : "수면"} 기록 저장`}</button>
     </form>}
   </section>;
 }
