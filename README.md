@@ -30,8 +30,9 @@ Backend에는 가족/아이 일괄 등록, 분유·기저귀·수면 기록, 오
 
 ```text
 TwinLog/
-├── backend/  # Kotlin, Spring Boot, PostgreSQL, Flyway
-├── infra/aws/ # 주석 포함 ECS/Aurora CloudFormation과 설정 예시
+├── backend/  # 기존 Kotlin/Spring Boot/PostgreSQL 구현과 데이터 이전 원본
+├── serverless/ # 운영용 Node.js Lambda + DynamoDB API
+├── infra/aws/ # Lambda/DynamoDB/API Gateway/Web/Budget CloudFormation
 ├── web/      # Next.js, React, TypeScript, App Router, Tailwind CSS
 ├── ios/      # 보존 중인 네이티브 클라이언트 골격 (현재 우선순위 제외)
 └── docs/     # 아키텍처와 API 설명
@@ -79,9 +80,10 @@ Docker가 있으면 PostgreSQL과 Backend를 함께 실행할 수 있습니다.
 docker compose up --build
 ```
 
-ECS/Aurora 배포 YAML과 나중에 채울 값은 `infra/aws/`에 있습니다. 기본값은 ARM64 0.25 vCPU/1 GiB와 Aurora 0.5~1 ACU입니다.
-설정·배포 절차·비용 제약은 [docs/AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md)에 정리했습니다. AWS 리소스는 아직 생성하지 않았습니다.
-인증은 기본 활성화이며 운영 시 Cognito 설정이 필요합니다. 지정 IP 파일럿 제한은 유지했습니다. 이 상시 구성은 전체 월 1만원대 예산을 충족하지 못합니다. 최신 구현·검증·배포 순서는 [MVP 인수인계](docs/MVP_HANDOFF.md)를 참고하세요.
+월 1만원 이하의 4인 파일럿 운영 경로는 Lambda/API Gateway/DynamoDB on-demand입니다.
+설정·배포 절차·비용 경계는 [서버리스 AWS 배포](docs/AWS_SERVERLESS_DEPLOYMENT.md)에 정리했습니다.
+기존 ECS/Aurora 템플릿은 전환 검토와 PostgreSQL 데이터 이전을 위해 보존하지만 신규 배포에는 사용하지 않습니다.
+AWS 리소스는 아직 생성하지 않았으며 Cognito 인증은 실제 배포 후 검증해야 합니다.
 
 테스트는 별도 PostgreSQL 설치 없이 H2의 PostgreSQL 호환 모드에서 실행됩니다.
 
@@ -108,7 +110,7 @@ Web은 기본적으로 `http://127.0.0.1:8080`을 호출합니다. 다른 주소
 
 1. 모바일 Dashboard와 빠른 기록 UI — 완료
 2. Web과 REST API 연결, 날짜별 기록, 기본 인사이트 — 완료
-3. PostgreSQL 실제 DB 테스트 — 완료; Aurora 운영 환경 검증 — 배포 후
+3. PostgreSQL 회귀 테스트 — 완료; Lambda/DynamoDB 운영 경로 구현 — 로컬 검증 완료, AWS 배포 후 통합 검증
 4. 모바일 Safari/Chrome 실제 기기 검증
 5. Family/User, Cognito 인증, 보호자 초대 — 코드 구현 완료; 실제 인증 연동 검증 필요
 6. 음성 녹음, Backend STT, 정형 명령 확인·저장 — 구현 완료; 실제 기기/OpenAI 연동 검증 필요

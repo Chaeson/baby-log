@@ -5,7 +5,7 @@
 | Method | Path | 설명 |
 |---|---|---|
 | POST | `/api/v1/families` | Family 생성 |
-| POST | `/api/v1/families/setup` | 가족과 아이 1~8명을 하나의 트랜잭션으로 등록 |
+| POST | `/api/v1/families/setup` | 가족과 아이 0~8명을 하나의 트랜잭션으로 등록 |
 | GET | `/api/v1/families/{familyId}` | Family 조회 |
 | POST | `/api/v1/families/{familyId}/children` | Child 등록 |
 | GET | `/api/v1/families/{familyId}/children` | Child 목록 |

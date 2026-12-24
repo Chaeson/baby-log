@@ -1,0 +1,19 @@
+BabyLog 1.0 (3) — Review guide
+
+Purpose and audience
+BabyLog helps parents and trusted caregivers coordinate infant care, including care for twins. It shows when each child last ate or slept so caregivers can hand over care without reconstructing the day from messages. The interface is in Korean.
+
+Setup and walkthrough
+• Connect to the internet. Tap 로그인하고 시작하기 and sign in with the credentials in App Review Information. The review family has two fictional children. No sample files, purchase or additional hardware are needed for the diary. For historical examples, select Dec 13–19, 2026 in 기록.
+• For a new account, choose sign-up on the email login page, complete email verification, then create a family with 가족 등록하고 시작 or enter an invitation code. Add a child via 설정 → 아이 추가.
+• 오늘 shows the latest status. Add a feeding (분유), then open 기록 to select the date and edit (수정) or delete (삭제) the entry. 인사이트 compares feeding, sleep and diaper patterns.
+• In 설정 → AI · 음성 동의 및 계정 관리, the family owner can allow AI and each user can consent to AI or voice processing separately. Ask “오늘 얼마나 먹었어?” in AI. For voice entry, allow microphone access and say “첫째 분유 120” on 오늘. Manual entry works without these permissions. Optional reminders are in 설정.
+• For live video, open 홈캠 → 홈캠 송출 시작 on one device and grant camera and microphone access. On a second device signed into the same family, select the stream under 시청 가능한 홈캠. Stop the stream on the sender. No recordings are saved.
+• To delete an account, use a separate test account. Open 설정 → 회원 탈퇴 및 가족 연결 해제 → 탈퇴 절차 시작, type 탈퇴 and tap 탈퇴 및 삭제 요청. Access stops immediately. Check status using the receipt under 탈퇴 및 삭제 결과 확인 on the login screen. Shared records remain for other caregivers.
+
+Content and services
+Records and live streams are private to a family. There is no public feed, stranger matching or public messaging. Users can contact support via 의견 보내기. There is no individual user-blocking control.
+Amazon Cognito handles authentication. Amazon API Gateway, AWS Lambda and DynamoDB handle API requests and records. Amazon Kinesis Video Streams provides WebRTC connectivity and relay. Amazon SNS and Apple APNs deliver notifications. OpenAI provides optional transcription and AI answers.
+
+Availability and business model
+The app is offered in South Korea. Features and content do not vary by user location. BabyLog is a personal diary and does not provide diagnosis, treatment or a regulated clinical service. It does not distribute a catalog of protected third-party media. Content consists of caregiver entries, private live video and optional AI responses. All features are free. There are no in-app purchases, subscriptions or payment processors.

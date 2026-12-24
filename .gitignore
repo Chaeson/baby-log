@@ -12,3 +12,4 @@ backend/.env
 backend/.env.*
 !backend/.env.example
 infra/aws/*.local.yml
+serverless/node_modules/
