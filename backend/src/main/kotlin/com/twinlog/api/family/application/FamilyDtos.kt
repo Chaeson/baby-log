@@ -19,7 +19,7 @@ data class CreateFamilyRequest(
 data class SetupFamilyRequest(
     @field:NotBlank @field:Size(max = 100)
     val name: String,
-    @field:Valid @field:Size(min = 1, max = 8)
+    @field:Valid @field:Size(max = 8)
     val children: List<CreateChildRequest>,
 )
 

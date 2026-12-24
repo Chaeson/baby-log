@@ -25,6 +25,26 @@ class PostgresIntegrationTest(
             "select count(*) from flyway_schema_history where success = true and version = '1'",
             Int::class.java,
         ))
+        assertEquals(1, jdbc.queryForObject(
+            "select count(*) from flyway_schema_history where success = true and version = '4'",
+            Int::class.java,
+        ))
+        assertEquals(1, jdbc.queryForObject(
+            "select count(*) from pg_roles where rolname = 'twinlog_test_app' and rolcanlogin",
+            Int::class.java,
+        ))
+        assertTrue(jdbc.queryForObject(
+            "select has_table_privilege('twinlog_test_app', 'families', 'SELECT,INSERT,UPDATE,DELETE')",
+            Boolean::class.java,
+        ) == true)
+        assertTrue(jdbc.queryForObject(
+            "select not has_schema_privilege('twinlog_test_app', 'public', 'CREATE')",
+            Boolean::class.java,
+        ) == true)
+        assertTrue(jdbc.queryForObject(
+            "select not has_table_privilege('twinlog_test_app', 'families', 'TRUNCATE')",
+            Boolean::class.java,
+        ) == true)
         // Ensures PostgreSQL-native column types, not H2 compatibility mode.
         assertEquals("timestamp with time zone", jdbc.queryForObject(
             """select data_type from information_schema.columns

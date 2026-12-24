@@ -95,6 +95,8 @@ tasks.register<Test>("postgresTest") {
         systemProperty("spring.datasource.password", password)
         systemProperty("spring.datasource.driver-class-name", "org.postgresql.Driver")
         systemProperty("spring.flyway.enabled", "true")
+        systemProperty("spring.flyway.placeholders.appDatabaseUsername", "twinlog_test_app")
+        systemProperty("spring.flyway.placeholders.appDatabasePassword", "localtestapppassword2026")
         systemProperty("spring.jpa.hibernate.ddl-auto", "validate")
     }
 }
