@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: TwinLog sub-10000-KRW pilot - Lambda HTTP API and DynamoDB on-demand.
+Description: BabyLog low-cost pilot - Lambda HTTP API, DynamoDB, and optional mobile push notifications.
 
 Parameters:
   AuthIssuer:
@@ -19,6 +19,16 @@ Parameters:
     Type: String
     Description: Exact HTTPS redirect URI registered on the Cognito client
     AllowedPattern: 'https://.+'
+  LegacyAuthRedirectUri:
+    Type: String
+    Description: Exact HTTPS redirect URI for the standalone legacy camera page
+    Default: https://babylog.chaeson.link/legacy-camera.html
+    AllowedPattern: 'https://.+'
+  NativeAuthRedirectUri:
+    Type: String
+    Description: Exact custom-scheme callback URI registered on the Cognito client
+    Default: link.chaeson.babylog://auth/callback
+    AllowedPattern: '^[A-Za-z][A-Za-z0-9+.-]*://.+'
   WebAllowedOrigin:
     Type: String
     Description: Exact CloudFront HTTPS origin without a trailing slash
@@ -32,27 +42,13 @@ Parameters:
     Default: /twinlog/openai-api-key
     AllowedPattern: '/twinlog/[A-Za-z0-9_.\-/]+'
     Description: Existing SSM SecureString parameter name. Missing parameter disables transcription.
-  GitHubArchiveEnabled:
+  PushPlatformApplicationArn:
     Type: String
-    Default: 'false'
-    AllowedValues: ['true', 'false']
-    Description: Enable daily family JSON exports to a private GitHub repository only after its token exists in SSM.
-  GitHubArchiveOwner:
-    Type: String
-    Default: Chaeson
-    AllowedPattern: '[A-Za-z0-9-]+'
-  GitHubArchiveRepository:
-    Type: String
-    Default: twinlog-family-archive
-    AllowedPattern: '[A-Za-z0-9_.-]+'
-  GitHubArchiveTokenParameterName:
-    Type: String
-    Default: /twinlog/github-archive-token
-    AllowedPattern: '/twinlog/[A-Za-z0-9_.\-/]+'
-    Description: Existing SSM SecureString holding a fine-grained GitHub token with Contents read/write access to the private archive repository.
+    Default: ''
+    Description: Optional SNS APNS or APNS_SANDBOX platform application ARN. Leave blank until Apple push credentials are configured.
 
 Conditions:
-  GitHubArchiveIsEnabled: !Equals [!Ref GitHubArchiveEnabled, 'true']
+  PushPlatformIsConfigured: !Not [!Equals [!Ref PushPlatformApplicationArn, '']]
 
 Rules:
   SeoulOnly:
@@ -71,11 +67,17 @@ Globals:
       Variables:
         TABLE_NAME: !Ref DataTable
         AUTH_REQUIRED: 'true'
+        # Per authenticated user, resets at midnight Asia/Seoul. Includes failed upstream attempts.
+        AI_DAILY_LIMIT: '20'
+        VOICE_DAILY_LIMIT: '50'
         AUTH_TOKEN_URL: !Ref AuthTokenUrl
         AUTH_CLIENT_ID: !Ref AuthClientId
         AUTH_REDIRECT_URI: !Ref AuthRedirectUri
+        AUTH_LEGACY_REDIRECT_URI: !Ref LegacyAuthRedirectUri
+        AUTH_NATIVE_REDIRECT_URI: !Ref NativeAuthRedirectUri
         WEB_ALLOWED_ORIGIN: !Ref WebAllowedOrigin
         OPENAI_PARAMETER_NAME: !Ref OpenAiParameterName
+        PUSH_PLATFORM_APPLICATION_ARN: !Ref PushPlatformApplicationArn
 
 Resources:
   DataTable:
@@ -88,6 +90,10 @@ Resources:
         - AttributeName: pk
           AttributeType: S
         - AttributeName: sk
+          AttributeType: S
+        - AttributeName: notificationPk
+          AttributeType: S
+        - AttributeName: notificationSk
           AttributeType: S
       KeySchema:
         - AttributeName: pk
@@ -102,6 +108,16 @@ Resources:
       TimeToLiveSpecification:
         AttributeName: expiresAtEpoch
         Enabled: true
+      GlobalSecondaryIndexes:
+        - IndexName: NotificationSettingsIndex
+          KeySchema:
+            - AttributeName: notificationPk
+              KeyType: HASH
+            - AttributeName: notificationSk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes: [children]
 
   HttpApi:
     Type: AWS::Serverless::HttpApi
@@ -110,11 +126,20 @@ Resources:
       DefaultRouteSettings:
         ThrottlingBurstLimit: 10
         ThrottlingRateLimit: 5
-      CorsConfiguration:
-        AllowOrigins: [!Ref WebAllowedOrigin]
-        AllowHeaders: [authorization, content-type]
-        AllowMethods: [GET, POST, PATCH, DELETE, OPTIONS]
-        MaxAge: 600
+      # Keep WebRTC candidate bursts separate from joining and normal diary requests.
+      RouteSettings:
+        'GET /api/v1/families/{familyId}/cameras/{sessionId}':
+          ThrottlingRateLimit: 10
+          ThrottlingBurstLimit: 16
+        'POST /api/v1/families/{familyId}/cameras/{sessionId}':
+          ThrottlingRateLimit: 12
+          ThrottlingBurstLimit: 24
+        'OPTIONS /api/v1/families/{familyId}/cameras/{sessionId}':
+          ThrottlingRateLimit: 12
+          ThrottlingBurstLimit: 24
+        'POST /api/v1/families/{familyId}/cameras/join':
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
       Auth:
         DefaultAuthorizer: CognitoJwt
         Authorizers:
@@ -130,23 +155,37 @@ Resources:
       FunctionName: !Sub '${AWS::StackName}-api'
       CodeUri: ../../serverless/
       Handler: src/handler.handler
+      Timeout: 28
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref DataTable
         - Statement:
+            - Sid: ReadHomeCameraIceServers
+              Effect: Allow
+              Action:
+                - kinesisvideo:GetSignalingChannelEndpoint
+                - kinesisvideo:GetIceServerConfig
+              Resource: !GetAtt HomeCameraSignalingChannel.Arn
             - Sid: ReadOpenAiKey
               Effect: Allow
               Action: ssm:GetParameter
               Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OpenAiParameterName}'
-            - Sid: ReadGitHubArchiveTokenForAiContext
+            - Sid: ManageMobilePushEndpoints
               Effect: Allow
-              Action: ssm:GetParameter
-              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubArchiveTokenParameterName}'
+              Action:
+                - sns:CreatePlatformEndpoint
+                - sns:SetEndpointAttributes
+                - sns:DeleteEndpoint
+                - sns:Publish
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:app/*'
+                - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:endpoint/*/*'
       Environment:
         Variables:
-          GITHUB_ARCHIVE_OWNER: !Ref GitHubArchiveOwner
-          GITHUB_ARCHIVE_REPOSITORY: !Ref GitHubArchiveRepository
-          GITHUB_ARCHIVE_TOKEN_PARAMETER_NAME: !Ref GitHubArchiveTokenParameterName
+          AI_MONTHLY_KRW: '5000'
+          AI_KRW_PER_USD: '1500'
+          CAMERA_SIGNALING_CHANNEL_ARN: !GetAtt HomeCameraSignalingChannel.Arn
+          PUSH_PLATFORM_APPLICATION_ARN: !Ref PushPlatformApplicationArn
       Events:
         Config:
           Type: HttpApi
@@ -157,6 +196,14 @@ Resources:
             Auth:
               Authorizer: NONE
 
+        WithdrawalStatus:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/v1/withdrawal/status
+            Method: POST
+            Auth:
+              Authorizer: NONE
         AuthToken:
           Type: HttpApi
           Properties:
@@ -173,6 +220,42 @@ Resources:
             Method: POST
             Auth:
               Authorizer: NONE
+        CameraPoll:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: '/api/v1/families/{familyId}/cameras/{sessionId}'
+            Method: GET
+        CameraSignal:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: '/api/v1/families/{familyId}/cameras/{sessionId}'
+            Method: POST
+        CameraPreflight:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: '/api/v1/families/{familyId}/cameras/{sessionId}'
+            Method: OPTIONS
+            Auth:
+              Authorizer: NONE
+        CameraJoin:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: '/api/v1/families/{familyId}/cameras/join'
+            Method: POST
+        CorsPreflight:
+          # The default JWT authorizer must not run for browser CORS preflight.
+          # Otherwise refresh and PKCE token exchange appear as a "Load failed" login error.
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: OPTIONS
+            Auth:
+              Authorizer: NONE
         Proxy:
           Type: HttpApi
           Properties:
@@ -180,35 +263,75 @@ Resources:
             Path: /{proxy+}
             Method: ANY
 
-  DailyGitHubArchiveFunction:
-    Condition: GitHubArchiveIsEnabled
+  HomeCameraSignalingChannel:
+    Type: AWS::KinesisVideo::SignalingChannel
+    Properties:
+      Name: !Sub '${AWS::StackName}-homecamera'
+      Type: SINGLE_MASTER
+      MessageTtlSeconds: 5
+
+  NotificationSchedulerFunction:
+    Condition: PushPlatformIsConfigured
     Type: AWS::Serverless::Function
     Properties:
-      FunctionName: !Sub '${AWS::StackName}-daily-github-archive'
+      FunctionName: !Sub '${AWS::StackName}-notification-scheduler'
       CodeUri: ../../serverless/
-      Handler: src/archive.handler
+      Handler: src/notification-scheduler.handler
       Timeout: 60
+      MemorySize: 256
       Policies:
-        - DynamoDBReadPolicy:
+        - DynamoDBCrudPolicy:
             TableName: !Ref DataTable
         - Statement:
-            - Sid: ReadGitHubArchiveToken
+            - Sid: PublishMobilePush
               Effect: Allow
-              Action: ssm:GetParameter
-              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubArchiveTokenParameterName}'
+              Action: sns:Publish
+              # SNS authorizes direct APNs publishes against the platform application.
+              Resource: !Ref PushPlatformApplicationArn
       Environment:
         Variables:
-          GITHUB_ARCHIVE_ENABLED: !Ref GitHubArchiveEnabled
-          GITHUB_ARCHIVE_OWNER: !Ref GitHubArchiveOwner
-          GITHUB_ARCHIVE_REPOSITORY: !Ref GitHubArchiveRepository
-          GITHUB_ARCHIVE_TOKEN_PARAMETER_NAME: !Ref GitHubArchiveTokenParameterName
+          PUSH_PLATFORM_APPLICATION_ARN: !Ref PushPlatformApplicationArn
       Events:
-        MidnightSeoul:
+        EveryMinute:
           Type: Schedule
           Properties:
-            Schedule: cron(0 15 * * ? *)
-            Description: Archive the previous Asia/Seoul calendar day to the configured private GitHub repository.
+            Schedule: rate(1 minute)
+            Description: Check opted-in family reminders and supplement schedules once per minute.
             Enabled: true
+  RetentionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-retention'
+      CodeUri: ../../serverless/
+      Handler: src/retention.handler
+      Timeout: 300
+      MemorySize: 256
+      Environment:
+        Variables:
+          USER_POOL_ID: !Select [3, !Split ['/', !Ref AuthIssuer]]
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:Scan, dynamodb:DeleteItem, dynamodb:PutItem, dynamodb:UpdateItem]
+              Resource: !GetAtt DataTable.Arn
+            - Effect: Allow
+              Action: [cognito-idp:AdminGetUser, cognito-idp:AdminDeleteUser]
+              Resource: !Sub
+                - 'arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${PoolId}'
+                - PoolId: !Select [3, !Split ['/', !Ref AuthIssuer]]
+      Events:
+        DailyRetention:
+          Type: Schedule
+          Properties:
+            Schedule: cron(15 18 * * ? *)
+            Description: Daily expiry and reviewed account deletion at 03:15 Asia/Seoul.
+            Enabled: true
+
+  RetentionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-retention'
+      RetentionInDays: !Ref LogRetentionDays
 
   ApiLogGroup:
     Type: AWS::Logs::LogGroup

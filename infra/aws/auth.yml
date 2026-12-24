@@ -5,6 +5,16 @@ Parameters:
     Type: String
     Description: Exact HTTPS web callback, e.g. https://app.example.com/dashboard
     AllowedPattern: 'https://.+'
+  LegacyCameraCallbackUrl:
+    Type: String
+    Description: Exact HTTPS callback for the standalone legacy Safari camera page
+    Default: https://babylog.chaeson.link/legacy-camera.html
+    AllowedPattern: 'https://.+'
+  NativeCallbackUrl:
+    Type: String
+    Description: App callback URI registered for the Capacitor iOS and Android clients
+    Default: link.chaeson.babylog://auth/callback
+    AllowedPattern: '^[A-Za-z][A-Za-z0-9+.-]*://.+'
   DomainPrefix:
     Type: String
     Description: Globally unique Cognito hosted domain prefix
@@ -39,8 +49,8 @@ Resources:
       AllowedOAuthFlows: [code]
       AllowedOAuthScopes: [openid, email]
       SupportedIdentityProviders: [COGNITO]
-      CallbackURLs: [!Ref WebCallbackUrl]
-      LogoutURLs: [!Ref WebCallbackUrl]
+      CallbackURLs: [!Ref WebCallbackUrl, !Ref LegacyCameraCallbackUrl, !Ref NativeCallbackUrl]
+      LogoutURLs: [!Ref WebCallbackUrl, !Ref LegacyCameraCallbackUrl, !Ref NativeCallbackUrl]
       PreventUserExistenceErrors: ENABLED
       EnableTokenRevocation: true
       AccessTokenValidity: 1
@@ -55,6 +65,67 @@ Resources:
     Properties:
       Domain: !Ref DomainPrefix
       UserPoolId: !Ref Pool
+  # This app client uses Cognito's classic Hosted UI (the CloudFormation
+  # default). Keep its login form aligned with BabyLog's warm sage palette.
+  LoginBranding:
+    Type: AWS::Cognito::UserPoolUICustomizationAttachment
+    Properties:
+      UserPoolId: !Ref Pool
+      ClientId: !Ref Client
+      CSS: |
+        .background-customizable {
+          background-color: #f5f1e8;
+        }
+        .banner-customizable {
+          background-color: #f5f1e8;
+          padding: 20px 0;
+        }
+        .logo-customizable {
+          max-width: 42%;
+          max-height: 18%;
+        }
+        .label-customizable {
+          color: #23312c;
+          font-weight: 700;
+        }
+        .inputField-customizable {
+          width: 100%;
+          height: 48px;
+          color: #23312c;
+          background-color: #fffdf8;
+          border: 1px solid #dcd6ca;
+        }
+        .inputField-customizable:focus {
+          border-color: #6c9483;
+          outline: 2px;
+        }
+        .submitButton-customizable {
+          font-size: 16px;
+          font-weight: bold;
+          margin: 12px 0 0 0;
+          width: 100%;
+          height: 48px;
+          color: #fffdf8;
+          background-color: #23312c;
+        }
+        .submitButton-customizable:hover {
+          color: #ffffff;
+          background-color: #356653;
+        }
+        .textDescription-customizable {
+          font-size: 15px;
+          color: #6f7771;
+        }
+        .errorMessage-customizable {
+          margin: 8px 0;
+          padding: 8px;
+          font-size: 14px;
+          width: 100%;
+          background: #fff0ec;
+          border: 1px solid #e96b45;
+          color: #b84527;
+          box-sizing: border-box;
+        }
 Outputs:
   AuthIssuer:
     Value: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${Pool}'

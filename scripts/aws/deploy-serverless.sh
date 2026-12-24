@@ -50,7 +50,7 @@ distribution_id="$(stack_output twinlog-web DistributionId)"
 "${aws_cmd[@]}" cloudformation deploy \
   --stack-name twinlog-auth \
   --template-file "${repo_root}/infra/aws/auth.yml" \
-  --parameter-overrides WebCallbackUrl="${web_origin}/dashboard" DomainPrefix="${COGNITO_DOMAIN_PREFIX}" \
+  --parameter-overrides WebCallbackUrl="${web_origin}/dashboard" LegacyCameraCallbackUrl="${web_origin}/legacy-camera.html" NativeCallbackUrl="link.chaeson.babylog://auth/callback" DomainPrefix="${COGNITO_DOMAIN_PREFIX}" \
   --no-fail-on-empty-changeset
 auth_issuer="$(stack_output twinlog-auth AuthIssuer)"
 auth_client_id="$(stack_output twinlog-auth AuthClientId)"
@@ -76,11 +76,21 @@ trap 'rm -f "${packaged_template}"' EXIT
   --s3-bucket "${artifact_bucket}" \
   --s3-prefix lambda \
   --output-template-file "${packaged_template}"
+serverless_parameters=(
+  AuthIssuer="${auth_issuer}" AuthClientId="${auth_client_id}"
+  AuthTokenUrl="${auth_domain}/oauth2/token" AuthRedirectUri="${web_origin}/dashboard"
+  LegacyAuthRedirectUri="${web_origin}/legacy-camera.html"
+  NativeAuthRedirectUri="link.chaeson.babylog://auth/callback"
+  WebAllowedOrigin="${web_origin}" LogRetentionDays=7
+)
+if [[ -n "${PUSH_PLATFORM_APPLICATION_ARN:-}" ]]; then
+  serverless_parameters+=("PushPlatformApplicationArn=${PUSH_PLATFORM_APPLICATION_ARN}")
+fi
 "${aws_cmd[@]}" cloudformation deploy \
   --stack-name twinlog-serverless \
   --template-file "${packaged_template}" \
   --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
-  --parameter-overrides AuthIssuer="${auth_issuer}" AuthClientId="${auth_client_id}" AuthTokenUrl="${auth_domain}/oauth2/token" AuthRedirectUri="${web_origin}/dashboard" WebAllowedOrigin="${web_origin}" LogRetentionDays=7 \
+  --parameter-overrides "${serverless_parameters[@]}" \
   --no-fail-on-empty-changeset
 api_url="$(stack_output twinlog-serverless ApiUrl)"
 api_domain="${api_url#https://}"
@@ -98,6 +108,7 @@ api_domain="${api_url#https://}"
   NEXT_PUBLIC_AUTH_DOMAIN="${auth_domain}" \
   NEXT_PUBLIC_AUTH_CLIENT_ID="${auth_client_id}" \
   NEXT_PUBLIC_AUTH_REDIRECT_URI="${web_origin}/dashboard" \
+  NEXT_PUBLIC_NATIVE_AUTH_REDIRECT_URI="link.chaeson.babylog://auth/callback" \
     npm run build -- --webpack
 )
 "${aws_cmd[@]}" s3 sync "${repo_root}/web/out" "s3://${web_bucket}" --delete

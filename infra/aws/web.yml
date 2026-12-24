@@ -1,10 +1,30 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: TwinLog static Next.js export served via HTTPS CloudFront and private S3.
 Parameters:
+  WebDomain:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[a-z0-9.-]+$'
+    Description: Optional hostname, e.g. babylog.chaeson.link
+  RedirectOldHost:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable only after DNS, HTTPS and sign-in work on WebDomain
+  PublicZoneId:
+    Type: String
+    Default: ''
+    Description: Route 53 public hosted zone ID for the web domain
+  WebCertificateArn:
+    Type: String
+    Default: ''
+    Description: Issued ACM certificate from the us-east-1 web-certificate stack
   ApiDomain:
     Type: String
     Description: API Gateway domain without scheme; use example.invalid only during the first bootstrap pass
     AllowedPattern: '[A-Za-z0-9.-]+'
+Conditions:
+  CustomDomain: !Not [!Equals [!Ref WebDomain, '']]
 Resources:
   Bucket:
     Type: AWS::S3::Bucket
@@ -36,9 +56,18 @@ Resources:
       FunctionConfig:
         Comment: Map Next.js export routes to HTML objects
         Runtime: cloudfront-js-2.0
-      FunctionCode: |
+      FunctionCode: !Sub |
         function handler(event) {
           var request = event.request;
+          var domain = '${WebDomain}';
+          if ('${RedirectOldHost}' === 'true' && domain && request.headers.host.value !== domain &&
+              !request.uri.split('/').pop().includes('.')) {
+            // Start a fresh login on the new origin. PKCE state belongs to the old origin.
+            return { statusCode: 302, headers: {
+              location: { value: 'https://' + domain + request.uri },
+              'cache-control': { value: 'no-store' }
+            }};
+          }
           if (request.uri === '/') request.uri = '/index.html';
           else if (!request.uri.split('/').pop().includes('.')) request.uri = request.uri.replace(/\/$/, '') + '.html';
           return request;
@@ -93,6 +122,7 @@ Resources:
     Type: AWS::CloudFront::Distribution
     Properties:
       DistributionConfig:
+        Aliases: !If [CustomDomain, [!Ref WebDomain], !Ref 'AWS::NoValue']
         Enabled: true
         HttpVersion: http2
         IPV6Enabled: true
@@ -127,8 +157,28 @@ Resources:
           FunctionAssociations:
             - EventType: viewer-request
               FunctionARN: !GetAtt Routes.FunctionARN
-        ViewerCertificate:
-          CloudFrontDefaultCertificate: true
+        ViewerCertificate: !If
+          - CustomDomain
+          - AcmCertificateArn: !Ref WebCertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+  WebDns:
+    Type: AWS::Route53::RecordSetGroup
+    Condition: CustomDomain
+    Properties:
+      HostedZoneId: !Ref PublicZoneId
+      RecordSets:
+        - Name: !Ref WebDomain
+          Type: A
+          AliasTarget:
+            HostedZoneId: Z2FDTNDATAQYW2
+            DNSName: !GetAtt Distribution.DomainName
+        - Name: !Ref WebDomain
+          Type: AAAA
+          AliasTarget:
+            HostedZoneId: Z2FDTNDATAQYW2
+            DNSName: !GetAtt Distribution.DomainName
   Policy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -146,6 +196,8 @@ Resources:
                 AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
 Outputs:
   WebOrigin:
+    Value: !If [CustomDomain, !Sub 'https://${WebDomain}', !Sub 'https://${Distribution.DomainName}']
+  CloudFrontOrigin:
     Value: !Sub 'https://${Distribution.DomainName}'
   BucketName:
     Value: !Ref Bucket

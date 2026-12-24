@@ -1,8 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { GetSignalingChannelEndpointCommand, KinesisVideoClient } from "@aws-sdk/client-kinesis-video";
+import { GetIceServerConfigCommand, KinesisVideoSignalingClient } from "@aws-sdk/client-kinesis-video-signaling";
+import { notifyFamily, pushAvailable, registerPushDevice, removePushDevices } from "./push.mjs";
+import { preferences, reserve, feedback, withdraw, withdrawalStatus } from "./privacy.mjs";
 import Busboy from "busboy";
 import { store } from "./store.mjs";
-import { answerFromArchivedRecords, githubArchiveToken } from "./ai.mjs";
+import { liveAnswer, recentTurns } from "./live-ai.mjs";
 import {
   clampMemo,
   eventKey,
@@ -22,11 +26,16 @@ import {
 
 const authRequired = process.env.AUTH_REQUIRED !== "false";
 const allowedOrigin = process.env.WEB_ALLOWED_ORIGIN ?? "http://127.0.0.1:3000";
+const nativeAllowedOrigins = new Set(["capacitor://localhost", "https://localhost", "http://localhost"]);
 const authTokenUrl = process.env.AUTH_TOKEN_URL ?? "";
 const authClientId = process.env.AUTH_CLIENT_ID ?? "";
 const authRedirectUri = process.env.AUTH_REDIRECT_URI ?? "";
+const legacyAuthRedirectUri = process.env.AUTH_LEGACY_REDIRECT_URI ?? "";
+const nativeAuthRedirectUri = process.env.AUTH_NATIVE_REDIRECT_URI ?? "";
 const openAiParameterName = process.env.OPENAI_PARAMETER_NAME ?? "/twinlog/openai-api-key";
 const ssm = new SSMClient({});
+const kinesisVideo = new KinesisVideoClient({});
+const cameraSignalingChannelArn = process.env.CAMERA_SIGNALING_CHANNEL_ARN ?? "";
 let cachedOpenAiKey;
 
 export function setOpenAiKeyForTest(value) {
@@ -37,7 +46,11 @@ export function setOpenAiKeyForTest(value) {
 function response(statusCode, body) {
   const headers = {
     "access-control-allow-origin": allowedOrigin,
+    "access-control-allow-headers": "authorization,content-type",
+    "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+    "access-control-max-age": "600",
     "cache-control": "no-store",
+    vary: "Origin",
   };
   if (statusCode !== 204) headers["content-type"] = "application/json; charset=utf-8";
   return {
@@ -45,6 +58,14 @@ function response(statusCode, body) {
     headers,
     body: statusCode === 204 ? "" : JSON.stringify(body),
   };
+}
+
+function withCors(event, result) {
+  const origin = event.headers?.origin ?? event.headers?.Origin;
+  if (origin && (origin === allowedOrigin || nativeAllowedOrigins.has(origin))) {
+    result.headers["access-control-allow-origin"] = origin;
+  }
+  return result;
 }
 
 function bodyOf(event) {
@@ -61,6 +82,8 @@ async function exchangeAuthCode(event) {
     throw problem(503, "로그인 연결 설정이 필요합니다");
   }
   const body = bodyOf(event);
+  const redirectUri = body.redirectUri ?? authRedirectUri;
+  if (![authRedirectUri, legacyAuthRedirectUri, nativeAuthRedirectUri].filter(Boolean).includes(redirectUri)) throw problem(400, "로그인 주소가 등록되지 않았습니다");
   const code = requireString(body.code, "code", 2048);
   const codeVerifier = requireString(body.codeVerifier, "codeVerifier", 128);
   if (codeVerifier.length < 43 || !/^[A-Za-z0-9._~-]+$/.test(codeVerifier)) {
@@ -72,7 +95,7 @@ async function exchangeAuthCode(event) {
     body: new URLSearchParams({
       grant_type: "authorization_code",
       client_id: authClientId,
-      redirect_uri: authRedirectUri,
+      redirect_uri: redirectUri,
       code,
       code_verifier: codeVerifier,
     }),
@@ -113,10 +136,10 @@ async function openAiKey() {
     const result = await ssm.send(new GetParameterCommand({ Name: openAiParameterName, WithDecryption: true }));
     cachedOpenAiKey = result.Parameter?.Value;
   } catch (error) {
-    if (error.name === "ParameterNotFound") throw problem(503, "음성 인식 연결 설정이 필요합니다");
+    if (error.name === "ParameterNotFound") throw problem(503, "OpenAI 연결 설정이 필요합니다");
     throw error;
   }
-  if (!cachedOpenAiKey) throw problem(503, "음성 인식 연결 설정이 필요합니다");
+  if (!cachedOpenAiKey) throw problem(503, "OpenAI 연결 설정이 필요합니다");
   return cachedOpenAiKey;
 }
 
@@ -161,7 +184,9 @@ async function transcribe(event) {
     throw problem(400, "audio filename is not supported");
   }
   const form = new FormData();
+  await reserve(subjectOf(event), "voice");
   form.append("model", "gpt-4o-mini-transcribe");
+  form.append("prompt", "한국어 육아 기록입니다. 자주 쓰는 단어는 분유, 수유, 소변, 대변, 응가, 수면, 첫째, 둘째입니다. 수유량은 40ml, 90ml, 120ml처럼 숫자로 적어 주세요. 들린 내용을 그대로 옮기고 내용을 지어내지 마세요.");
   form.append("file", new Blob([audio.bytes], { type: audio.mimeType }), audio.filename);
   const upstream = await fetch("https://api.openai.com/v1/audio/transcriptions", {
     method: "POST",
@@ -178,29 +203,20 @@ async function transcribe(event) {
   return { text: result.text.trim(), model: "gpt-4o-mini-transcribe" };
 }
 
-async function archivedAiAnswer(event, familyId) {
+async function liveAiAnswer(event, familyId) {
   const body = bodyOf(event);
   const question = requireString(body.question, "question", 1200);
   const scope = body.scope === "CHILD" ? "CHILD" : body.scope === "FAMILY" ? "FAMILY" : null;
   if (!scope) throw problem(400, "scope must be CHILD or FAMILY");
-  const days = body.days === undefined ? 7 : requireNumber(body.days, "days", 1, 7);
+  const days = body.days;
+  if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 30)) throw problem(400,"Invalid days");
   const { children } = await familyAndChildren(event, familyId);
   const childId = scope === "CHILD" ? requireUuid(body.childId, "childId") : null;
-  try {
-    return await answerFromArchivedRecords({
-      familyId,
-      scope,
-      childId,
-      children,
-      question,
-      days,
-      github: { owner: process.env.GITHUB_ARCHIVE_OWNER ?? "Chaeson", repository: process.env.GITHUB_ARCHIVE_REPOSITORY ?? "twinlog-family-archive", token: await githubArchiveToken() },
-      openAiKey: await openAiKey(),
-    });
-  } catch (error) {
-    if (error.message?.includes("아카이브") || error.message?.includes("AI ")) throw problem(503, error.message);
-    throw error;
-  }
+  if (childId && !children.some(child => child.id === childId)) throw problem(403,"Family access denied");
+  if (!children.length) throw problem(400,"아이를 먼저 등록해 주세요.");
+  const subject = subjectOf(event);
+  return liveAnswer({ familyId, subject, childId, children, question, days, openAiKey,
+    authorize: external => reserve(subject, "ai", familyId, external) });
 }
 
 function subjectOf(event) {
@@ -241,7 +257,7 @@ async function familyAndChildren(event, familyId) {
   await membership(event, familyId);
   const family = await store.get(`FAMILY#${familyId}`, "META");
   if (!family) throw problem(404, "Family not found");
-  const children = (await store.query(`FAMILY#${familyId}`, { prefix: "CHILD#" }))
+  const children = (await store.query(`FAMILY#${familyId}`, { prefix: "CHILD#", consistent: true }))
     .sort((a, b) => a.birthOrder - b.birthOrder);
   return { family, children };
 }
@@ -255,8 +271,8 @@ async function setupFamily(event) {
 
   const body = bodyOf(event);
   const name = requireString(body.name, "name");
-  if (!Array.isArray(body.children) || body.children.length < 1 || body.children.length > 8) {
-    throw problem(400, "children must contain between 1 and 8 items");
+  if (!Array.isArray(body.children) || body.children.length > 8) {
+    throw problem(400, "children must be an array with at most 8 items");
   }
   const orders = body.children.map((child) => requireNumber(child.birthOrder, "birthOrder", 1, 8));
   if (new Set(orders).size !== orders.length) throw problem(400, "Birth orders must be unique");
@@ -320,6 +336,22 @@ async function registerChild(event, familyId) {
     { put: { ...child, pkFamily: child.pk, skFamily: child.sk, pk: `CHILD#${id}`, sk: "META" }, conditionExpression: "attribute_not_exists(pk)" },
   ]);
   return publicChild(child);
+}
+
+async function updateChild(event, familyId, childId) {
+  await membership(event, familyId);
+  requireUuid(childId, "childId");
+  const child = await store.get(`CHILD#${childId}`, "META");
+  if (!child || child.familyId !== familyId) throw problem(404, "Child not found");
+  const input = bodyOf(event);
+  if (!Object.hasOwn(input, "birthDate")) throw problem(400, "birthDate is required");
+  const birthDate = input.birthDate === null || input.birthDate === "" ? null : requireDate(input.birthDate, "birthDate");
+  const updatedAt = nowIso();
+  const updated = { ...child, birthDate, updatedAt };
+  const familyRecord = await store.get(child.pkFamily, child.skFamily);
+  if (!familyRecord) throw problem(404, "Child not found");
+  await store.transact([{ put: updated }, { put: { ...familyRecord, birthDate, updatedAt } }]);
+  return publicChild(updated);
 }
 
 async function childForEvent(event, childId) {
@@ -386,6 +418,29 @@ async function recordDiaper(event, input = bodyOf(event)) {
     childName: child.name,
     occurredAt,
     diaperType,
+    memo: clampMemo(input.memo),
+    createdAt,
+    updatedAt: createdAt,
+  };
+  await store.put(item, "attribute_not_exists(pk) AND attribute_not_exists(sk)");
+  return eventResponse(item);
+}
+
+async function recordVomit(event, input = bodyOf(event)) {
+  const child = await childForEvent(event, input.childId);
+  const id = uuid();
+  const createdAt = nowIso();
+  const occurredAt = input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : createdAt;
+  const item = {
+    pk: `FAMILY#${child.familyId}`,
+    sk: eventKey(occurredAt, id),
+    entity: "EVENT",
+    eventType: "VOMIT",
+    id,
+    familyId: child.familyId,
+    childId: child.id,
+    childName: child.name,
+    occurredAt,
     memo: clampMemo(input.memo),
     createdAt,
     updatedAt: createdAt,
@@ -470,6 +525,10 @@ function eventResponse(item) {
     id: item.id, childId: item.childId, occurredAt: item.occurredAt, diaperType: item.diaperType,
     memo: item.memo ?? null, createdAt: item.createdAt,
   };
+  if (item.eventType === "VOMIT") return {
+    id: item.id, childId: item.childId, occurredAt: item.occurredAt,
+    memo: item.memo ?? null, createdAt: item.createdAt,
+  };
   return {
     id: item.id, childId: item.childId, startedAt: item.startedAt, endedAt: item.endedAt ?? null,
     memo: item.memo ?? null, createdAt: item.createdAt,
@@ -542,6 +601,13 @@ async function updateFamilyEvent(event, familyId, eventId) {
       ...item,
       occurredAt: input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : item.occurredAt,
       diaperType,
+      memo: input.memo === undefined ? item.memo ?? null : clampMemo(input.memo),
+      updatedAt,
+    };
+  } else if (item.eventType === "VOMIT") {
+    updated = {
+      ...item,
+      occurredAt: input.occurredAt ? requireInstant(input.occurredAt, "occurredAt") : item.occurredAt,
       memo: input.memo === undefined ? item.memo ?? null : clampMemo(input.memo),
       updatedAt,
     };
@@ -720,25 +786,71 @@ async function insights(event, familyId) {
   };
 }
 
+function koreanAmount(value) {
+  if (/^\d{1,4}$/.test(value)) return Number(value);
+  const nativeTens = { 스물: 20, 스무: 20, 서른: 30, 마흔: 40, 쉰: 50, 예순: 60, 일흔: 70, 여든: 80, 아흔: 90 };
+  const nativeOnes = { 하나: 1, 한: 1, 둘: 2, 두: 2, 셋: 3, 세: 3, 넷: 4, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9 };
+  if (value in nativeTens) return nativeTens[value];
+  for (const [word, tens] of Object.entries(nativeTens)) {
+    if (value.startsWith(word) && value.slice(word.length) in nativeOnes) return tens + nativeOnes[value.slice(word.length)];
+  }
+  if (value === "열") return 10;
+  if (value.startsWith("열") && value.slice(1) in nativeOnes) return 10 + nativeOnes[value.slice(1)];
+  if (value in nativeOnes) return nativeOnes[value];
+  const digits = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 칠: 7, 팔: 8, 구: 9 };
+  let rest = value;
+  let total = 0;
+  if (rest.includes("백")) {
+    const [hundreds, tail] = rest.split("백");
+    if (hundreds && !(hundreds in digits)) return null;
+    total += (hundreds ? digits[hundreds] : 1) * 100;
+    rest = tail;
+  }
+  if (rest.includes("십")) {
+    const [tens, tail] = rest.split("십");
+    if (tens && !(tens in digits)) return null;
+    total += (tens ? digits[tens] : 1) * 10;
+    rest = tail;
+  }
+  if (rest) {
+    if (!(rest in digits)) return null;
+    total += digits[rest];
+  }
+  return total || null;
+}
+
 function parseVoice(text, children) {
   const normalized = requireString(text, "text", 500).replace(/[,.!?。]/g, " ").trim();
-  const matches = [...normalized.matchAll(/첫째|둘째|둘\s*다/g)];
+  const aliases = new Map([["첫째", 1], ["둘째", 2]]);
+  for (const child of children) {
+    for (const label of [child.name, child.nickname]) {
+      if (typeof label !== "string" || !label.trim()) continue;
+      const key = label.trim();
+      if (aliases.has(key) && aliases.get(key) !== child.birthOrder) throw problem(400, "아이 이름이 겹쳐요. 첫째 또는 둘째라고 말해 주세요");
+      aliases.set(key, child.birthOrder);
+    }
+  }
+  const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(["둘\\s*다", ...[...aliases.keys()].sort((a, b) => b.length - a.length).map(escape)].join("|"), "g");
+  const matches = [...normalized.matchAll(pattern)];
   if (!matches.length || matches[0].index !== 0) throw problem(400, "아이와 기록 내용을 확인해 주세요. 예: 첫째 분유 120, 둘째 응가");
   const byOrder = new Map(children.map((child) => [child.birthOrder, child.id]));
   return matches.flatMap((match, index) => {
     const key = match[0].replace(/\s/g, "");
-    const ids = key === "첫째" ? [byOrder.get(1)] : key === "둘째" ? [byOrder.get(2)] : [byOrder.get(1), byOrder.get(2)];
+    const ids = key === "둘다" ? [byOrder.get(1), byOrder.get(2)] : [byOrder.get(aliases.get(key))];
     if (ids.some((id) => !id)) throw problem(400, "아이 정보를 확인해 주세요");
     const phrase = normalized.slice(match.index + match[0].length, matches[index + 1]?.index ?? normalized.length).trim().replace(/^(는|가|도)\s*/, "");
-    const feeding = phrase.match(/^(?:분유\s*)?(\d{1,4})\s*(?:ml|밀리|미리)?\s*(?:먹었어|먹었고|먹고|먹음|먹었어요)?$/i);
+    const feedingPhrase = phrase.replace(/(ml|밀리리터|밀리|미리)(?=\s|$)/gi, "");
+    const feeding = feedingPhrase.match(/^(?:(?:분유|분뇨|수유)(?:를|로)?\s*)?([\d가-힣]+)\s*(?:먹었어|먹었고|먹고|먹음|먹었어요|먹었다)?$/i);
+    const amountMl = feeding ? koreanAmount(feeding[1]) : null;
     let type;
-    if (feeding) type = "FEEDING";
+    if (amountMl !== null) type = "FEEDING";
     else if (/^(응가|대변)(\s*(했어|했어요|했음|했고))?$/.test(phrase)) type = "POOP";
     else if (/^(소변|쉬)(\s*(했어|했어요|했음|했고))?$/.test(phrase)) type = "PEE";
+    else if (/^(토했어|토했어요|게웠어|구토)(\s*(했어|했어요|했음|했고))?$/.test(phrase)) type = "VOMIT";
     else if (["잠들었어", "잠들었어요", "잠들었고", "수면 시작"].includes(phrase)) type = "SLEEP_START";
     else if (["일어났어", "일어났어요", "깼어", "수면 종료"].includes(phrase)) type = "SLEEP_END";
     else throw problem(400, "아이와 기록 내용을 확인해 주세요. 예: 첫째 분유 120, 둘째 응가");
-    const amountMl = feeding ? Number(feeding[1]) : null;
     if (amountMl != null) requireNumber(amountMl, "amountMl", 1, 2000);
     return ids.map((childId) => ({ childId, type, amountMl }));
   });
@@ -779,6 +891,13 @@ async function careBatch(event, familyId) {
         pk: `FAMILY#${familyId}`, sk: eventKey(createdAt, id), entity: "EVENT", eventType: "DIAPER",
         id, familyId, childId: child.id, childName: child.name, occurredAt: createdAt,
         diaperType: candidate.type === "POOP" ? "BOTH" : candidate.type, memo: clampMemo(candidate.memo), createdAt, updatedAt: createdAt,
+      }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" });
+    } else if (candidate.type === "VOMIT") {
+      const id = uuid();
+      actions.push({ put: {
+        pk: `FAMILY#${familyId}`, sk: eventKey(createdAt, id), entity: "EVENT", eventType: "VOMIT",
+        id, familyId, childId: child.id, childName: child.name, occurredAt: createdAt,
+        memo: clampMemo(candidate.memo), createdAt, updatedAt: createdAt,
       }, conditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)" });
     } else if (candidate.type === "SLEEP_START") {
       if (sleepChildren.has(child.id)) throw problem(400, "A batch can contain only one sleep change per child");
@@ -959,6 +1078,180 @@ async function createInvite(event, familyId) {
   return { token };
 }
 
+async function cameraSession(event, familyId, action, sessionId) {
+  const member = await membership(event, familyId);
+  const subject = subjectOf(event);
+  const userId = member.userId ?? subject;
+  const query = event.queryStringParameters ?? {};
+  if (action === "POST" && !sessionId) {
+    const body = bodyOf(event);
+    const deviceName = requireString(body.deviceName ?? "BabyLog 카메라", "deviceName", 40);
+    const id = uuid();
+    const code = randomBytes(4).toString("hex").toUpperCase();
+    const expiresAtEpoch = Math.floor(Date.now() / 1000) + 86_400;
+    const item = { pk: `CAMERA#${id}`, sk: "META", entity: "CAMERA_SESSION", id, familyId, ownerUserId: userId, ownerSubject: subject, deviceName, codeHash: createHash("sha256").update(code).digest("hex"), status: "WAITING", createdAt: nowIso(), expiresAtEpoch };
+    await store.put(item, "attribute_not_exists(pk)");
+    await store.put({ pk: `FAMILY#${familyId}`, sk: `CAMERA_CODE#${code}`, entity: "CAMERA_CODE", codeHash: item.codeHash, sessionId: id, familyId, expiresAtEpoch });
+    await notifyFamily(familyId, "BabyLog", "📹 가족 홈캠이 시작됐어요.", { exceptSubject: subject }).catch((error) => console.error("Camera notification failed", error));
+    return { sessionId: id, code, expiresAtEpoch };
+  }
+  if (action === "GET" && !sessionId) {
+    const codeEntries = await store.query(`FAMILY#${familyId}`, { prefix: "CAMERA_CODE#" });
+    const now = Math.floor(Date.now() / 1000);
+    const cameras = await Promise.all(codeEntries.map(async entry => {
+      const camera = await store.get(`CAMERA#${entry.sessionId}`, "META");
+      if (!camera || camera.status === "ENDED" || camera.expiresAtEpoch < now) return null;
+      const viewers = await store.query(`CAMERA#${camera.id}`, { prefix: "VIEWER#" });
+      return { sessionId: camera.id, deviceName: camera.deviceName, createdAt: camera.createdAt, viewerCount: viewers.filter(viewer => viewer.status === "CONNECTED").length };
+    }));
+    return { cameras: cameras.filter(Boolean).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
+  }
+  if (action === "POST" && sessionId === "join") {
+    const body = bodyOf(event);
+    let camera;
+    if (body.sessionId) {
+      const selectedSessionId = requireUuid(body.sessionId, "sessionId");
+      camera = await store.get(`CAMERA#${selectedSessionId}`, "META");
+    } else {
+      const code = requireString(body.code, "code", 8).toUpperCase();
+      const codeHash = createHash("sha256").update(code).digest("hex");
+      const sessions = await store.query(`FAMILY#${familyId}`, { prefix: "CAMERA_CODE#" });
+      const entry = sessions.find(item => item.codeHash === codeHash);
+      if (entry && entry.expiresAtEpoch >= Math.floor(Date.now() / 1000)) camera = await store.get(`CAMERA#${entry.sessionId}`, "META");
+    }
+    if (!camera || camera.familyId !== familyId || camera.expiresAtEpoch < Math.floor(Date.now() / 1000) || camera.status === "ENDED") throw problem(404, "카메라가 종료됐거나 연결 코드를 찾지 못했어요.");
+    const viewerId = uuid();
+    await store.put({ pk: `CAMERA#${camera.id}`, sk: `VIEWER#${viewerId}`, entity: "CAMERA_VIEWER", viewerId, familyId, userId, status: "CONNECTED", createdAt: nowIso(), expiresAtEpoch: camera.expiresAtEpoch }, "attribute_not_exists(pk)");
+    return { sessionId: camera.id, viewerId, role: "VIEWER", status: camera.status };
+  }
+  const camera = await store.get(`CAMERA#${sessionId}`, "META");
+  if (!camera || camera.familyId !== familyId || camera.expiresAtEpoch < Math.floor(Date.now() / 1000)) throw problem(404, "카메라 세션을 찾지 못했어요.");
+  const body = action === "POST" ? bodyOf(event) : {};
+  const side = action === "POST" ? body.side : query.side;
+  const viewerId = action === "POST" ? body.viewerId : query.viewerId;
+  const viewer = viewerId ? await store.get(`CAMERA#${sessionId}`, `VIEWER#${viewerId}`) : null;
+  if (action === "DELETE") {
+    if (side === "VIEWER" && viewer && viewer.userId === userId && viewer.status === "CONNECTED") {
+      viewer.status = "ENDED";
+      viewer.endedAt = nowIso();
+      await store.put(viewer);
+      return { ended: true, sessionEnded: false };
+    }
+    if (camera.ownerUserId !== userId) throw problem(403, "카메라를 종료할 권한이 없어요.");
+    camera.status = "ENDED";
+    camera.endedAt = nowIso();
+    await store.put(camera);
+    return { ended: true, sessionEnded: true };
+  }
+  if (action === "GET") {
+    // Use a composite cursor so multiple ICE candidates created in one
+    // millisecond are not accidentally skipped by the next poll.
+    const after = query.after ?? "";
+    const participantId = query.participantId ?? "";
+    if (side === "CAMERA" && camera.ownerUserId !== userId) throw problem(403, "카메라를 관리할 권한이 없어요.");
+    if (side === "VIEWER" && (!viewer || viewer.userId !== userId || viewer.status !== "CONNECTED")) throw problem(403, "카메라 시청 연결이 종료됐어요.");
+    if (!["CAMERA", "VIEWER"].includes(side)) throw problem(400, "시청 기기 연결을 확인해 주세요.");
+    const viewers = side === "CAMERA" ? await store.query(`CAMERA#${sessionId}`, { prefix: "VIEWER#" }) : [];
+    const activeViewerIds = new Set(viewers.filter(item => item.status === "CONNECTED").map(item => item.viewerId));
+    if (camera.status === "ENDED") return { status: camera.status, viewers: [], messages: [] };
+    const messages = await store.query(`CAMERA#${sessionId}`, { prefix: "SIGNAL#" });
+    const incoming = side === "CAMERA"
+      ? messages.filter(item => item.fromSide === "VIEWER" && activeViewerIds.has(item.viewerId))
+      : messages.filter(item => item.fromSide === "CAMERA" && item.viewerId === viewerId);
+    return { status: camera.status, viewers: side === "CAMERA" ? [...activeViewerIds] : undefined, messages: incoming.filter(item => `${item.createdAtMs}#${item.sequence}` > after && (!participantId || item.fromParticipantId !== participantId)).map(({ sequence, fromUserId, fromParticipantId, viewerId: signalViewerId, signalType, payload, createdAtMs }) => ({ sequence, fromUserId, fromParticipantId, viewerId: signalViewerId, cursor: `${createdAtMs}#${sequence}`, signalType, payload, createdAtMs })) };
+  }
+  if (action === "POST") {
+    if (!["CAMERA", "VIEWER"].includes(side) || !viewer || viewer.status !== "CONNECTED") throw problem(409, "시청 기기 연결을 다시 시작해 주세요.");
+    if ((side === "CAMERA" && camera.ownerUserId !== userId) || (side === "VIEWER" && viewer.userId !== userId)) throw problem(403, "이 카메라 연결에 신호를 보낼 권한이 없어요.");
+    const participantId = requireString(body.participantId, "participantId", 80);
+    if (!["offer", "answer", "candidate"].includes(body.signalType)) throw problem(400, "Invalid signal type");
+    const payload = JSON.stringify(body.payload);
+    if (payload.length > 12000) throw problem(413, "신호 데이터가 너무 큽니다.");
+    const sequence = uuid();
+    const createdAtMs = Date.now();
+    await store.put({ pk: `CAMERA#${sessionId}`, sk: `SIGNAL#${createdAtMs}#${sequence}`, entity: "CAMERA_SIGNAL", sequence, familyId, fromUserId: userId, fromParticipantId: participantId, fromSide: side, viewerId, signalType: body.signalType, payload: body.payload, createdAtMs, expiresAtEpoch: Math.floor(Date.now() / 1000) + 300 });
+    return { sequence, createdAtMs };
+  }
+}
+
+async function notificationSettings(event, familyId, method) {
+  const { children } = await familyAndChildren(event, familyId);
+  const pk = `FAMILY#${familyId}`;
+  const existing = await store.get(pk, "NOTIFICATION_SETTINGS");
+  if (method === "GET") return {
+    familyId, pushAvailable: pushAvailable(),
+    children: Object.fromEntries(children.map((child) => [child.id, existing?.children?.[child.id] ?? { feeding: { enabled: false, intervalMinutes: 180 }, health: { pee: false, poop: false }, supplements: [] }]))
+  };
+  const input = bodyOf(event);
+  if (!input.children || typeof input.children !== "object" || Array.isArray(input.children)) throw problem(400, "Notification settings are invalid");
+  const validIds = new Set(children.map((child) => child.id));
+  const normalized = {};
+  for (const [childId, setting] of Object.entries(input.children)) {
+    if (!validIds.has(childId) || !setting || typeof setting !== "object") throw problem(400, "Child notification settings are invalid");
+    const feedingEnabled = setting.feeding?.enabled === true;
+    const intervalMinutes = Number(setting.feeding?.intervalMinutes ?? 180);
+    if (feedingEnabled && (!Number.isInteger(intervalMinutes) || intervalMinutes < 60 || intervalMinutes > 720)) throw problem(400, "Feeding reminder interval must be between 60 and 720 minutes");
+    const supplements = Array.isArray(setting.supplements) ? setting.supplements : [];
+    if (supplements.length > 20) throw problem(400, "Up to 20 supplements may be configured per child");
+    normalized[childId] = {
+      feeding: { enabled: feedingEnabled, intervalMinutes },
+      health: { pee: setting.health?.pee === true, poop: setting.health?.poop === true },
+      supplements: supplements.map((supplement) => {
+        const id = requireUuid(supplement.id, "supplement.id");
+        const name = requireString(supplement.name, "supplement.name", 60);
+        const times = [...new Set(Array.isArray(supplement.times) ? supplement.times : [])];
+        if (!times.length || times.length > 8 || times.some((time) => typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) throw problem(400, "Supplement reminder times are invalid");
+        return { id, name, times: times.sort(), enabled: supplement.enabled !== false };
+      }),
+    };
+  }
+  const item = {
+    pk, sk: "NOTIFICATION_SETTINGS", entity: "NOTIFICATION_SETTINGS", familyId,
+    notificationPk: "NOTIFICATION_SETTINGS", notificationSk: familyId,
+    children: normalized, updatedAt: nowIso(),
+  };
+  await store.put(item);
+  return { familyId, pushAvailable: pushAvailable(), children: normalized };
+}
+
+async function registerDevice(event, familyId) {
+  await membership(event, familyId);
+  const input = bodyOf(event);
+  try {
+    return await registerPushDevice({ familyId, subject: subjectOf(event), deviceId: input.deviceId, token: input.token, platform: input.platform });
+  } catch (error) {
+    throw problem(400, error.message || "Push registration failed");
+  }
+}
+
+async function cameraIceConfig(event, familyId, sessionId) {
+  await membership(event, familyId);
+  const camera = await store.get(`CAMERA#${sessionId}`, "META");
+  if (!camera || camera.familyId !== familyId || camera.status === "ENDED" || camera.expiresAtEpoch < Math.floor(Date.now() / 1000)) {
+    throw problem(404, "카메라 세션을 찾지 못했어요.");
+  }
+  if (!cameraSignalingChannelArn) throw problem(503, "외부 네트워크 연결 설정을 준비 중이에요.");
+  const { ResourceEndpointList = [] } = await kinesisVideo.send(new GetSignalingChannelEndpointCommand({
+    ChannelARN: cameraSignalingChannelArn,
+    SingleMasterChannelEndpointConfiguration: { Protocols: ["HTTPS"], Role: "MASTER" },
+  }));
+  const endpoint = ResourceEndpointList.find(item => item.Protocol === "HTTPS")?.ResourceEndpoint;
+  if (!endpoint) throw problem(503, "외부 네트워크 연결 주소를 가져오지 못했어요.");
+  const signaling = new KinesisVideoSignalingClient({ region: process.env.AWS_REGION, endpoint });
+  const { IceServerList = [] } = await signaling.send(new GetIceServerConfigCommand({
+    ChannelARN: cameraSignalingChannelArn,
+    ClientId: uuid().replaceAll("-", ""),
+    Service: "TURN",
+  }));
+  const region = process.env.AWS_REGION ?? "ap-northeast-2";
+  return {
+    iceServers: [
+      { urls: `stun:stun.kinesisvideo.${region}.amazonaws.com:443` },
+      ...IceServerList.map(server => ({ urls: server.Uris, username: server.Username, credential: server.Password })),
+    ],
+  };
+}
+
 async function acceptInvite(event) {
   const subject = subjectOf(event);
   const user = await store.get(`USER#${subject}`, "PROFILE");
@@ -980,9 +1273,38 @@ async function route(event) {
   const method = event.requestContext?.http?.method ?? event.httpMethod;
   const path = event.rawPath ?? event.path;
   if (method === "OPTIONS") return response(204);
-  if (method === "GET" && path === "/api/v1/session/config") return response(200, { authenticationRequired: authRequired });
+  if (method === "GET" && path === "/api/v1/session/config") return response(200, {
+    authenticationRequired: authRequired,
+    authDomain: authTokenUrl.replace(/\/oauth2\/token$/, ""),
+    authClientId,
+    legacyAuthRedirectUri,
+  });
   if (method === "POST" && path === "/api/v1/auth/token") return response(200, await exchangeAuthCode(event));
   if (method === "POST" && path === "/api/v1/auth/refresh") return response(200, await refreshAuthSession(event));
+  if (method === "POST" && path === "/api/v1/withdrawal/status") return response(200, await withdrawalStatus(bodyOf(event)));
+  const subject = subjectOf(event);
+  if (await store.get("USER#"+subject,"WITHDRAWAL")) throw problem(423,"탈퇴 및 삭제 요청을 접수해 계정 이용이 중지됐어요.");
+  if (method === "POST" && path === "/api/v1/feedback") return response(201,await feedback(subject,bodyOf(event)));
+  if (method === "POST" && path === "/api/v1/withdrawal") {
+    if (!authRequired) throw problem(403,"Login required");
+    const result = await withdraw(subject,bodyOf(event),event.requestContext.authorizer.jwt.claims["cognito:username"] ?? subject);
+    const memberships = await store.query(`USER#${subject}`, { prefix: "MEMBER#" });
+    await Promise.all(memberships.map((member) => removePushDevices(member.familyId, subject).catch((error) => console.error("Push cleanup failed", error.name))));
+    return response(202,result);
+  }
+  const privacy = path.match(/^\/api\/v1\/preferences(?:\/([^/]+))?$/);
+  if (privacy && ["GET","POST"].includes(method)) {
+    const owner = privacy[1] ? (await membership(event,privacy[1])).role === "OWNER" : false;
+    return response(200,await preferences(subject,privacy[1],owner,method==="POST" ? bodyOf(event) : undefined));
+  }
+  const camera = path.match(/^\/api\/v1\/families\/([^/]+)\/cameras(?:\/([^/]+))?$/);
+  if (camera && ["GET", "POST", "DELETE"].includes(method)) return response(method === "POST" && !camera[2] ? 201 : 200, await cameraSession(event, camera[1], method, camera[2]));
+  const cameraIce = path.match(/^\/api\/v1\/families\/([^/]+)\/cameras\/([^/]+)\/ice-config$/);
+  if (cameraIce && method === "GET") return response(200, await cameraIceConfig(event, cameraIce[1], cameraIce[2]));
+  const notificationConfig = path.match(/^\/api\/v1\/families\/([^/]+)\/notification-settings$/);
+  if (notificationConfig && ["GET", "PUT"].includes(method)) return response(200, await notificationSettings(event, notificationConfig[1], method));
+  const pushDevices = path.match(/^\/api\/v1\/families\/([^/]+)\/push-devices$/);
+  if (pushDevices && method === "POST") return response(201, await registerDevice(event, pushDevices[1]));
   if (method === "POST" && path === "/api/v1/session") return response(200, await initializeSession(event));
   if (method === "POST" && path === "/api/v1/voice/transcriptions") return response(200, await transcribe(event));
   if (method === "POST" && path === "/api/v1/families/setup") return response(201, await setupFamily(event));
@@ -996,6 +1318,8 @@ async function route(event) {
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/children$/);
   if (match && method === "GET") return response(200, (await familyAndChildren(event, match[1])).children.map(publicChild));
   if (match && method === "POST") return response(201, await registerChild(event, match[1]));
+  match = path.match(/^\/api\/v1\/families\/([^/]+)\/children\/([^/]+)$/);
+  if (match && method === "PATCH") return response(200, await updateChild(event, match[1], match[2]));
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/dashboard\/today$/);
   if (match && method === "GET") return response(200, await dashboard(event, match[1]));
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/events$/);
@@ -1009,7 +1333,17 @@ async function route(event) {
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/insights$/);
   if (match && method === "GET") return response(200, await insights(event, match[1]));
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/ai\/answers$/);
-  if (match && method === "POST") return response(200, await archivedAiAnswer(event, match[1]));
+  if (match && method === "GET") {
+    const familyId = match[1];
+    const { children } = await familyAndChildren(event, familyId);
+    const target = event.queryStringParameters?.childId;
+    const childId = target === undefined ? null : requireUuid(target, "childId");
+    if (childId && !children.some(child => child.id === childId)) throw problem(403,"Family access denied");
+    const subject = subjectOf(event);
+    const consent = await reserve(subject, "ai", familyId, false);
+    return response(200, { turns: await recentTurns(subject, familyId, childId, consent) });
+  }
+  if (match && method === "POST") return response(200, await liveAiAnswer(event, match[1]));
   match = path.match(/^\/api\/v1\/families\/([^/]+)\/voice\/parse$/);
   if (match && method === "POST") {
     const { children } = await familyAndChildren(event, match[1]);
@@ -1044,6 +1378,7 @@ async function route(event) {
   if (match && method === "POST") return response(201, await createInvite(event, match[1]));
   if (method === "POST" && path === "/api/v1/events/feedings") return response(201, await recordFeeding(event));
   if (method === "POST" && path === "/api/v1/events/diapers") return response(201, await recordDiaper(event));
+  if (method === "POST" && path === "/api/v1/events/vomits") return response(201, await recordVomit(event));
   if (method === "POST" && path === "/api/v1/events/sleeps/start") return response(201, await startSleep(event));
   match = path.match(/^\/api\/v1\/events\/sleeps\/([^/]+)\/end$/);
   if (match && method === "POST") return response(200, await endSleep(event, match[1]));
@@ -1052,15 +1387,15 @@ async function route(event) {
 
 export async function handler(event) {
   try {
-    return await route(event);
+    return withCors(event, await route(event));
   } catch (error) {
     const status = Number(error.status) || (error.name === "ConditionalCheckFailedException" || error.name === "TransactionCanceledException" ? 409 : 500);
     if (status >= 500) console.error(JSON.stringify({ message: error.message, name: error.name, stack: error.stack }));
-    return response(status, {
+    return withCors(event, response(status, {
       type: "about:blank",
       title: status === 500 ? "Internal Server Error" : "Request failed",
       status,
       detail: status === 500 ? "서버에서 요청을 처리하지 못했습니다" : error.message,
-    });
+    }));
   }
 }

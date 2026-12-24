@@ -5,7 +5,9 @@ on:
   pull_request:
     paths:
       - 'backend/**'
+      - 'serverless/**'
       - 'infra/aws/**'
+      - 'scripts/aws/**'
       - 'compose*.yml'
       - '.github/workflows/backend-verify.yml'
 
@@ -18,6 +20,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  serverless-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: serverless/package-lock.json
+      - name: Verify Lambda API
+        working-directory: serverless
+        run: |
+          npm ci
+          npm test
+          npm run check
+
   postgres-and-api:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -73,7 +94,7 @@ jobs:
       - name: Check CloudFormation without contacting AWS
         run: |
           python -m pip install cfn-lint==1.46.0
-          cfn-lint --template infra/aws/ecr.yml infra/aws/stack.yml infra/aws/auth.yml infra/aws/web.yml --regions ap-northeast-2
+          cfn-lint --template infra/aws/ecr.yml infra/aws/stack.yml infra/aws/auth.yml infra/aws/web.yml infra/aws/artifacts.yml infra/aws/serverless.yml infra/aws/budget.yml --regions ap-northeast-2
           docker compose -f compose.yml config --quiet
           docker compose -f compose.test.yml config --quiet
       - uses: docker/setup-qemu-action@v4

@@ -32,6 +32,12 @@ beforeEach(() => {
     .filter((item) => options.from === undefined || (item.sk >= options.from && item.sk <= options.to))
     .sort((a, b) => options.scanForward === false ? b.sk.localeCompare(a.sk) : a.sk.localeCompare(b.sk))
     .map((item) => structuredClone(item));
+  store.update = async ({pk,sk},expr,values,names,condition) => {
+    assert.match(condition, /#used < :limit/);
+    const used = data.get(key(pk,sk))?.used ?? 0;
+    if (used >= values[":limit"]) throw Object.assign(new Error(),{name:"ConditionalCheckFailedException"});
+    data.set(key(pk,sk),{pk,sk,used:used+1});
+  };
   store.transact = async (actions) => {
     for (const action of actions) {
       if (action.put) await store.put(action.put, action.conditionExpression);
@@ -57,6 +63,59 @@ function event(method, path, body) {
     },
   };
 }
+
+test("feedback is private, consent is opt-in, withdrawal blocks stale tokens",async()=>{
+  const call = (path,body)=>handler(event(body?"POST":"GET","/api/v1/"+path,body));
+  assert.equal(JSON.parse((await call("preferences")).body).ai,false);
+  assert.equal((await call("feedback",{message:"  "})).statusCode,400);
+  assert.equal((await call("feedback",{message:"버튼 개선"})).statusCode,201);
+  assert.equal((await store.query("FEEDBACK"))[0].message,"버튼 개선");
+  assert.notEqual((await call("feedback")).statusCode,200);
+  assert.equal((await call("withdrawal",{confirm:"취소"})).statusCode,400);
+  assert.equal((await call("withdrawal",{confirm:"탈퇴"})).statusCode,202);
+  assert.equal((await call("session",{})).statusCode,423);
+  assert.equal((await store.query("WITHDRAWALS")).length,1);
+});
+
+test("voice parsing accepts the family's child names and nicknames", async () => {
+  await handler(event("POST", "/api/v1/session"));
+  const setup = JSON.parse((await handler(event("POST", "/api/v1/families/setup", {
+    name: "음성 가족", children: [{ name: "윤이", nickname: "윤", birthOrder: 1 }, { name: "원이", birthOrder: 2 }],
+  }))).body);
+  const result = await handler(event("POST", `/api/v1/families/${setup.family.id}/voice/parse`, {
+    text: "윤이 분유 120 먹었어 원이 응가했어",
+  }));
+  assert.equal(result.statusCode, 200, result.body);
+  assert.deepEqual(JSON.parse(result.body).events, [
+    { childId: setup.children[0].id, type: "FEEDING", amountMl: 120 },
+    { childId: setup.children[1].id, type: "POOP", amountMl: null },
+  ]);
+  const recognized = await handler(event("POST", `/api/v1/families/${setup.family.id}/voice/parse`, {
+    text: "윤이 분뇨 사십밀리 먹었어 원이 분유 백이십 ml 먹었어",
+  }));
+  assert.equal(recognized.statusCode, 200, recognized.body);
+  assert.deepEqual(JSON.parse(recognized.body).events.map(({ type, amountMl }) => ({ type, amountMl })), [
+    { type: "FEEDING", amountMl: 40 }, { type: "FEEDING", amountMl: 120 },
+  ]);
+});
+
+test("another family cannot read records, write events or authorize family AI",async()=>{
+  await handler(event("POST","/api/v1/session"));
+  const {family,children}=JSON.parse((await handler(event("POST","/api/v1/families/setup",{name:"가족",children:[{name:"아이",birthOrder:1}]}))).body);
+  const path="/api/v1/preferences/"+family.id;
+  const settings={version:1,familyAi:true,ai:true,aiVersion:2,voice:false};
+  assert.equal(JSON.parse((await handler(event("POST",path,settings))).body).familyAi,true);
+  for(const req of [event("GET","/api/v1/families/"+family.id),event("POST",path,settings),event("POST","/api/v1/events/vomits",{childId:children[0].id})]){
+    req.requestContext.authorizer.jwt.claims.sub="outsider";
+    assert.equal((await handler(req)).statusCode,403);
+  }
+  const {reserve}=await import("../src/privacy.mjs");
+  const subject=event().requestContext.authorizer.jwt.claims.sub;
+  for(let i=0;i<Number(process.env.AI_DAILY_LIMIT??20);i++) await reserve(subject,"ai",family.id);
+  await assert.rejects(reserve(subject,"ai",family.id),{status:429});
+  await handler(event("POST",path,{...settings,familyAi:false}));
+  await assert.rejects(reserve(subject,"ai",family.id),{status:412});
+});
 
 test("session, family setup, feeding and dashboard keep the existing API contract", async () => {
   const session = await handler(event("POST", "/api/v1/session"));
@@ -117,6 +176,26 @@ test("session, family setup, feeding and dashboard keep the existing API contrac
   assert.equal(afterCompletedSleep.children[0].currentState.sleep.status, "AWAKE");
 });
 
+test("birth dates and vomit records are stored as child-scoped care data", async () => {
+  await handler(event("POST", "/api/v1/session"));
+  const setup = JSON.parse((await handler(event("POST", "/api/v1/families/setup", {
+    name: "건강 기록 가족", children: [{ name: "첫째", birthOrder: 1, birthDate: "2026-10-01" }],
+  }))).body);
+  const childId = setup.children[0].id;
+  const familyId = setup.family.id;
+  const updated = await handler(event("PATCH", `/api/v1/families/${familyId}/children/${childId}`, { birthDate: "2026-10-02" }));
+  assert.equal(updated.statusCode, 200, updated.body);
+  assert.equal(JSON.parse(updated.body).birthDate, "2026-10-02");
+  const vomit = await handler(event("POST", "/api/v1/events/vomits", { childId, memo: "소량", occurredAt:"2026-12-02T01:00:00.000Z" }));
+  assert.equal(vomit.statusCode, 201, vomit.body);
+  const timelineRequest = event("GET", `/api/v1/families/${familyId}/events`);
+  timelineRequest.queryStringParameters = { from: "2026-12-01T00:00:00.000Z", to: "2026-12-03T00:00:00.000Z" };
+  const timelineResponse = await handler(timelineRequest);
+  assert.equal(timelineResponse.statusCode, 200, timelineResponse.body);
+  const timeline = JSON.parse(timelineResponse.body);
+  assert.equal(timeline.events.find((item) => item.eventType === "VOMIT")?.memo, "소량");
+});
+
 test("a family member can update and delete care records without breaking sleep lookup", async () => {
   await handler(event("POST", "/api/v1/session"));
   const setup = await handler(event("POST", "/api/v1/families/setup", {
@@ -165,7 +244,16 @@ test("a family member can update and delete care records without breaking sleep 
 
 test("public config works while protected requests require an API Gateway JWT", async () => {
   const config = await handler({ rawPath: "/api/v1/session/config", requestContext: { http: { method: "GET" } } });
-  assert.deepEqual(JSON.parse(config.body), { authenticationRequired: true });
+  assert.deepEqual(JSON.parse(config.body), {
+    authenticationRequired: true,
+    authDomain: "https://auth.example.com",
+    authClientId: "client-id",
+    legacyAuthRedirectUri: "",
+  });
+
+  const preflight = await handler({ rawPath: "/api/v1/auth/refresh", requestContext: { http: { method: "OPTIONS" } } });
+  assert.equal(preflight.statusCode, 204);
+  assert.equal(preflight.headers["access-control-allow-origin"], process.env.WEB_ALLOWED_ORIGIN ?? "http://127.0.0.1:3000");
 
   const denied = await handler({ rawPath: "/api/v1/session", requestContext: { http: { method: "POST" } } });
   assert.equal(denied.statusCode, 401);
@@ -183,7 +271,7 @@ test("public PKCE exchange forwards only the fixed Cognito client configuration"
       code: "authorization-code",
       codeVerifier: "a".repeat(64),
       clientId: "attacker-controlled-client",
-      redirectUri: "https://attacker.example.com",
+      redirectUri: "https://app.example.com/dashboard",
     }));
 
     assert.equal(result.statusCode, 200, result.body);
@@ -272,10 +360,13 @@ test("authenticated multipart audio is forwarded without exposing the API key", 
     upload.headers = { "content-type": request.headers.get("content-type") };
     upload.body = raw.toString("base64");
     upload.isBase64Encoded = true;
+    assert.equal((await handler(upload)).statusCode,412);
+    await handler(event("POST","/api/v1/preferences",{version:1,ai:false,voice:true}));
     const result = await handler(upload);
     assert.equal(result.statusCode, 200, result.body);
     assert.equal(JSON.parse(result.body).text, "첫째 분유 120");
     assert.equal(upstream.url, "https://api.openai.com/v1/audio/transcriptions");
+    assert.match(upstream.init.body.get("prompt"), /분유/);
     assert.equal(upstream.init.headers.Authorization, "Bearer test-secret-key");
     assert.equal(result.body.includes("test-secret-key"), false);
   } finally {

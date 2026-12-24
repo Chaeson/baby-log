@@ -1,8 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: TwinLog Seoul restricted pilot - ECS Fargate ARM64 and always-on Aurora PostgreSQL.
-# This template is NOT a KRW 10,000/month or high-availability configuration.
-# TODO(public release): implement authentication, family authorization and rate limits.
-# Until then, HTTPS access is restricted to one operator IPv4 address.
+Description: TwinLog Seoul low-cost pilot - ECS Fargate, API Gateway and auto-pausing Aurora PostgreSQL.
+# This is a single-task/single-writer pilot, not a high-availability configuration.
+# API Gateway + Cloud Map avoids the fixed ALB, certificate and custom-domain cost.
 Parameters:
   AuthIssuer:
     Type: String
@@ -24,26 +23,10 @@ Parameters:
     Type: String
     Description: 'REQUIRED: currently available Aurora PostgreSQL 16 minor, verified in Seoul for db.serverless.'
     AllowedPattern: '16\.[0-9]+'
-  CertificateArn:
-    Type: String
-    Description: 'REQUIRED: issued ACM certificate in Seoul covering ApiDomainName.'
-    AllowedPattern: 'arn:aws:acm:ap-northeast-2:[0-9]{12}:certificate/.+'
-  ApiDomainName:
-    Type: String
-    Description: 'REQUIRED: DNS hostname for the API (no scheme or path).'
-    AllowedPattern: '[a-z0-9][a-z0-9.-]+\.[a-z]{2,}'
   WebAllowedOrigins:
     Type: String
     Description: 'REQUIRED: exact HTTPS web origin(s), comma-separated, no trailing slash.'
     AllowedPattern: 'https://[A-Za-z0-9.-]+(:[0-9]+)?(,https://[A-Za-z0-9.-]+(:[0-9]+)?)*'
-  AllowedClientCidr:
-    Type: String
-    Description: 'REQUIRED: trusted operator public IPv4 /32. No public access before auth is implemented.'
-    AllowedPattern: '((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/32'
-  HostedZoneId:
-    Type: String
-    Default: ''
-    Description: 'OPTIONAL: Route 53 public hosted zone ID. Empty = configure DNS manually.'
   TaskMemory:
     Type: String
     Default: '1024'
@@ -53,15 +36,22 @@ Parameters:
     Type: Number
     Default: 1
     AllowedValues: [1, 2, 4]
-    Description: 'Cost-sensitive ceiling; NOT a spending cap. Minimum remains 0.5 (no auto-pause).'
+    Description: 'Cost-sensitive ceiling; NOT a spending cap.'
+  AuroraMinAcu:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 0.5]
+    Description: '0 enables auto-pause and adds cold-start latency; 0.5 stays warm and costs more.'
+  AuroraAutoPauseSeconds:
+    Type: Number
+    Default: 900
+    MinValue: 300
+    MaxValue: 86400
+    Description: 'Idle seconds before pause when AuroraMinAcu is 0.'
   OpenAiSecretArn:
     Type: String
     Default: ''
     Description: 'OPTIONAL: same-region Secrets Manager ARN containing the API key as plaintext SecretString, not JSON. Empty disables STT.'
-  AppDatabaseSecretArn:
-    Type: String
-    Default: ''
-    Description: 'OPTIONAL: existing same-region secret with username/password JSON for a pre-provisioned DML-only DB user. See deployment guide.'
   LogRetentionDays:
     Type: Number
     Default: 7
@@ -72,9 +62,8 @@ Rules:
       - Assert: !Equals [!Ref 'AWS::Region', ap-northeast-2]
         AssertDescription: This template and bundled DB certificate are scoped to Seoul.
 Conditions:
-  HasHostedZone: !Not [!Equals [!Ref HostedZoneId, '']]
   HasOpenAiSecret: !Not [!Equals [!Ref OpenAiSecretArn, '']]
-  HasAppDatabaseSecret: !Not [!Equals [!Ref AppDatabaseSecretArn, '']]
+  AuroraAutoPause: !Equals [!Ref AuroraMinAcu, 0]
 Resources:
   Vpc:
     Type: AWS::EC2::VPC
@@ -149,16 +138,11 @@ Resources:
     Properties:
       SubnetId: !Ref DatabaseSubnetB
       RouteTableId: !Ref DatabaseRouteTable
-  LoadBalancerSecurityGroup:
+  ApiGatewayLinkSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: HTTPS from the trusted operator only
+      GroupDescription: API Gateway VPC Link to the backend
       VpcId: !Ref Vpc
-      SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 443
-          ToPort: 443
-          CidrIp: !Ref AllowedClientCidr
       SecurityGroupEgress:
         - IpProtocol: tcp
           FromPort: 8080
@@ -186,7 +170,7 @@ Resources:
       IpProtocol: tcp
       FromPort: 8080
       ToPort: 8080
-      SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+      SourceSecurityGroupId: !Ref ApiGatewayLinkSecurityGroup
   DatabaseSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -230,6 +214,17 @@ Resources:
         PasswordLength: 40
         ExcludePunctuation: true
       # No independent rotation: rotate DB + secret together, then replace ECS tasks.
+  AppDatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: TwinLog restricted runtime database credentials
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"twinlog_app"}'
+        GenerateStringKey: password
+        PasswordLength: 40
+        ExcludePunctuation: true
   DatabaseCluster:
     Type: AWS::RDS::DBCluster
     DeletionPolicy: Snapshot
@@ -250,8 +245,9 @@ Resources:
       DBClusterParameterGroupName: !Ref DatabaseParameters
       VpcSecurityGroupIds: [!Ref DatabaseSecurityGroup]
       ServerlessV2ScalingConfiguration:
-        MinCapacity: 0.5 # Always-on: zero/auto-pause conflicts with immediate responses.
+        MinCapacity: !Ref AuroraMinAcu
         MaxCapacity: !Ref AuroraMaxAcu
+        SecondsUntilAutoPause: !If [AuroraAutoPause, !Ref AuroraAutoPauseSeconds, !Ref 'AWS::NoValue']
   DatabaseWriter:
     Type: AWS::RDS::DBInstance
     Properties:
@@ -292,17 +288,17 @@ Resources:
                 Action: ecr:GetAuthorizationToken
                 Resource: '*'
               - Effect: Allow
-                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Action: ['ecr:BatchCheckLayerAvailability', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchGetImage']
                 Resource: !Ref RepositoryArn
               - Effect: Allow
-                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Action: ['logs:CreateLogStream', 'logs:PutLogEvents']
                 Resource: !GetAtt Logs.Arn
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource:
                   - !Ref DatabaseSecret
+                  - !Ref AppDatabaseSecret
                   - !If [HasOpenAiSecret, !Ref OpenAiSecretArn, !Ref 'AWS::NoValue']
-                  - !If [HasAppDatabaseSecret, !Ref AppDatabaseSecretArn, !Ref 'AWS::NoValue']
       # Optional secrets must use the AWS-managed Secrets Manager key.
       # TODO(custom KMS key): grant scoped kms:Decrypt and update the key policy.
   TaskRole:
@@ -353,22 +349,30 @@ Resources:
             - Name: SPRING_PROFILES_ACTIVE
               Value: prod
             - Name: DB_URL
-              Value: !Sub 'jdbc:postgresql://${DatabaseCluster.Endpoint.Address}:5432/twinlog?sslmode=verify-full&sslrootcert=/app/certs/ap-northeast-2-bundle.pem&connectTimeout=10&socketTimeout=30&tcpKeepAlive=true'
+              Value: !Sub 'jdbc:postgresql://${DatabaseCluster.Endpoint.Address}:5432/twinlog?sslmode=verify-full&sslrootcert=/app/certs/ap-northeast-2-bundle.pem&connectTimeout=30&socketTimeout=45&tcpKeepAlive=true'
+            # Zero idle connections lets Aurora reach 0 ACU. The first request after
+            # a pause can take roughly 15 seconds while the writer resumes.
+            - Name: DB_POOL_MIN_IDLE
+              Value: '0'
+            - Name: DB_CONNECTION_TIMEOUT_MS
+              Value: '30000'
             - Name: WEB_ALLOWED_ORIGINS
               Value: !Ref WebAllowedOrigins
             - Name: FORWARD_HEADERS_STRATEGY
               Value: framework
           Secrets:
-            # Bootstrap default is the migration user. Switch to AppDatabaseSecretArn
-            # (pre-provisioned DML user) before adding real family records.
             - Name: DB_USERNAME
-              ValueFrom: !If [HasAppDatabaseSecret, !Sub '${AppDatabaseSecretArn}:username::', !Sub '${DatabaseSecret}:username::']
+              ValueFrom: !Sub '${AppDatabaseSecret}:username::'
             - Name: DB_PASSWORD
-              ValueFrom: !If [HasAppDatabaseSecret, !Sub '${AppDatabaseSecretArn}:password::', !Sub '${DatabaseSecret}:password::']
+              ValueFrom: !Sub '${AppDatabaseSecret}:password::'
             - Name: SPRING_FLYWAY_USER
               ValueFrom: !Sub '${DatabaseSecret}:username::'
             - Name: SPRING_FLYWAY_PASSWORD
               ValueFrom: !Sub '${DatabaseSecret}:password::'
+            - Name: APP_DB_MIGRATION_USERNAME
+              ValueFrom: !Sub '${AppDatabaseSecret}:username::'
+            - Name: APP_DB_MIGRATION_PASSWORD
+              ValueFrom: !Sub '${AppDatabaseSecret}:password::'
             - !If
               - HasOpenAiSecret
               - Name: OPENAI_API_KEY
@@ -388,51 +392,96 @@ Resources:
               awslogs-stream-prefix: backend
               mode: non-blocking
               max-buffer-size: 1m
-  LoadBalancer:
-    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
-    DependsOn: GatewayAttachment
+  DiscoveryNamespace:
+    Type: AWS::ServiceDiscovery::PrivateDnsNamespace
     Properties:
-      Type: application
-      Scheme: internet-facing
-      IpAddressType: ipv4
-      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
-      SecurityGroups: [!Ref LoadBalancerSecurityGroup]
-      LoadBalancerAttributes:
-        - Key: routing.http.drop_invalid_header_fields.enabled
-          Value: 'true'
-        - Key: idle_timeout.timeout_seconds
-          Value: '120'
-  TargetGroup:
-    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+      Name: !Sub '${AWS::StackName}.internal'
+      Vpc: !Ref Vpc
+  DiscoveryService:
+    Type: AWS::ServiceDiscovery::Service
     Properties:
-      VpcId: !Ref Vpc
-      TargetType: ip
-      Port: 8080
-      Protocol: HTTP
-      HealthCheckPath: /actuator/health/readiness # Checks DB connectivity too.
-      HealthCheckIntervalSeconds: 30
-      HealthCheckTimeoutSeconds: 15
-      HealthyThresholdCount: 2
-      UnhealthyThresholdCount: 3
-      Matcher: {HttpCode: '200'}
-      TargetGroupAttributes:
-        - Key: deregistration_delay.timeout_seconds
-          Value: '30'
-  HttpsListener:
-    Type: AWS::ElasticLoadBalancingV2::Listener
+      Name: backend
+      NamespaceId: !Ref DiscoveryNamespace
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords:
+          - Type: SRV
+            TTL: 10
+      HealthCheckCustomConfig:
+        FailureThreshold: 1
+  ApiGatewayVpcLink:
+    Type: AWS::ApiGatewayV2::VpcLink
     Properties:
-      LoadBalancerArn: !Ref LoadBalancer
-      Port: 443
-      Protocol: HTTPS
-      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
-      Certificates:
-        - CertificateArn: !Ref CertificateArn
-      DefaultActions:
-        - Type: forward
-          TargetGroupArn: !Ref TargetGroup
+      Name: !Sub '${AWS::StackName}-backend'
+      SecurityGroupIds: [!Ref ApiGatewayLinkSecurityGroup]
+      SubnetIds: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-api'
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins: !Split [',', !Ref WebAllowedOrigins]
+        AllowHeaders: [Authorization, Content-Type, Idempotency-Key]
+        AllowMethods: [GET, POST, PATCH, DELETE, OPTIONS]
+        MaxAge: 3600
+  JwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: cognito-access-token
+      AuthorizerType: JWT
+      IdentitySource: ['$request.header.Authorization']
+      JwtConfiguration:
+        Audience: [!Ref AuthClientId]
+        Issuer: !Ref AuthIssuer
+  BackendIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: ANY
+      IntegrationUri: !GetAtt DiscoveryService.Arn
+      ConnectionType: VPC_LINK
+      ConnectionId: !Ref ApiGatewayVpcLink
+      PayloadFormatVersion: '1.0'
+      TimeoutInMillis: 30000
+      RequestParameters:
+        'overwrite:path': '$request.path'
+  HealthRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /actuator/health/liveness'
+      AuthorizationType: NONE
+      Target: !Join ['/', [integrations, !Ref BackendIntegration]]
+  SessionConfigRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /api/v1/session/config'
+      AuthorizationType: NONE
+      Target: !Join ['/', [integrations, !Ref BackendIntegration]]
+  ApiProxyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'ANY /{proxy+}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Join ['/', [integrations, !Ref BackendIntegration]]
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
   Service:
     Type: AWS::ECS::Service
-    DependsOn: [HttpsListener, DatabaseWriter, DatabaseSecretAttachment, PublicRoute, PublicRouteA, PublicRouteB, TaskIngress, DatabaseIngress]
+    DependsOn: [ApiStage, DatabaseWriter, DatabaseSecretAttachment, PublicRoute, PublicRouteA, PublicRouteB, TaskIngress, DatabaseIngress]
     Properties:
       Cluster: !Ref Cluster
       TaskDefinition: !Ref TaskDefinition
@@ -440,7 +489,6 @@ Resources:
       PlatformVersion: '1.4.0'
       DesiredCount: 1
       AvailabilityZoneRebalancing: DISABLED
-      HealthCheckGracePeriodSeconds: 240
       DeploymentConfiguration:
         MinimumHealthyPercent: 100
         MaximumPercent: 200 # Up to two tasks temporarily during deployment.
@@ -452,25 +500,12 @@ Resources:
           AssignPublicIp: ENABLED # Needed for outbound calls without NAT.
           Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
           SecurityGroups: [!Ref TaskSecurityGroup]
-      LoadBalancers:
-        - ContainerName: backend
-          ContainerPort: 8080
-          TargetGroupArn: !Ref TargetGroup
-  ApiDnsRecord:
-    Type: AWS::Route53::RecordSet
-    Condition: HasHostedZone
-    Properties:
-      HostedZoneId: !Ref HostedZoneId
-      Name: !Ref ApiDomainName
-      Type: A
-      AliasTarget:
-        DNSName: !GetAtt LoadBalancer.DNSName
-        HostedZoneId: !GetAtt LoadBalancer.CanonicalHostedZoneID
+      ServiceRegistries:
+        - RegistryArn: !GetAtt DiscoveryService.Arn
+          Port: 8080
 Outputs:
   ApiUrl:
-    Value: !Sub 'https://${ApiDomainName}'
-  LoadBalancerDnsName:
-    Value: !GetAtt LoadBalancer.DNSName
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
   EcsCluster:
     Value: !Ref Cluster
   EcsService:
@@ -479,6 +514,8 @@ Outputs:
     Value: !GetAtt DatabaseCluster.Endpoint.Address
   DatabaseSecretArn:
     Value: !Ref DatabaseSecret
+  AppDatabaseSecretArn:
+    Value: !Ref AppDatabaseSecret
   TaskSecurityGroupId:
     Value: !Ref TaskSecurityGroup
   PublicSubnetId:

@@ -1,0 +1,20 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Deploy in us-east-1 after the public Route 53 zone is delegated.
+Parameters:
+  WebDomain:
+    Type: String
+    Default: babylog.chaeson.link
+  PublicZoneId:
+    Type: String
+Resources:
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Ref WebDomain
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: !Ref WebDomain
+          HostedZoneId: !Ref PublicZoneId
+Outputs:
+  WebCertificateArn:
+    Value: !Ref Certificate
