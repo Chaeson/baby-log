@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, FAMILY_STORAGE_KEY, loadWorkspace, setupFamily, request, type Family, type FormulaInventory } from "@/lib/api";
 import { authHeaders } from "@/lib/auth";
+import { clearCachedWorkspace, readCachedWorkspace, saveCachedWorkspace, takePreloadedWorkspace, type WorkspaceData } from "@/lib/workspace-cache";
 import type { DashboardSnapshot } from "@/lib/dashboard";
 
 type Workspace = {
@@ -16,6 +17,8 @@ type Workspace = {
   disconnect: () => void;
 };
 const Context = createContext<Workspace | null>(null);
+// The family is gone or no longer shared with this guardian, so nothing saved for it may stay on screen.
+const LOST_FAMILY_STATUSES = [403, 404];
 export function useWorkspace() {
   const value = useContext(Context);
   if (!value) throw new Error("Workspace must be connected");
@@ -24,30 +27,42 @@ export function useWorkspace() {
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const path = usePathname()?.replace(/\/$/, "");
-  const [data, setData] = useState<Awaited<ReturnType<typeof loadWorkspace>> | null>(null);
+  const [data, setData] = useState<WorkspaceData | null>(null);
   const [loading, setLoading] = useState(true);
+  // True while a dashboard saved on this device stands in for the one still loading.
+  const [showingSaved, setShowingSaved] = useState(false);
+  const initialLoad = useRef<Promise<WorkspaceData> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const familyIdRef = useRef<string | null>(null);
   const revision = useRef(0);
-  const invalidate = useCallback(() => { revision.current++; }, []);
+  // Counts unmounts and disconnects, after which no pending load may put a family back.
+  const closures = useRef(0);
+  const invalidate = useCallback(() => { revision.current++; closures.current++; }, []);
 
   const connect = useCallback(async (familyId: string) => {
     const version = ++revision.current;
     familyIdRef.current = familyId;
     setError(null);
+    const load = takePreloadedWorkspace(familyId) ?? loadWorkspace(familyId);
+    initialLoad.current = load;
     try {
-      const workspace = await loadWorkspace(familyId);
+      const workspace = await load;
       if (version !== revision.current) return;
       setData(workspace);
+      saveCachedWorkspace(workspace);
       try { localStorage.setItem(FAMILY_STORAGE_KEY, familyId); } catch {
         setError("브라우저가 가족 연결을 기억하지 못해요. 설정에서 가족 ID를 보관해 주세요.");
       }
     } catch (cause) {
       if (version !== revision.current) return;
       setError(cause instanceof Error ? cause.message : "가족 연결에 실패했어요.");
-      if (cause instanceof ApiError && cause.status === 404) setData(null);
+      if (cause instanceof ApiError && LOST_FAMILY_STATUSES.includes(cause.status)) {
+        clearCachedWorkspace();
+        setData(null);
+      }
     } finally {
-      if (version === revision.current) setLoading(false);
+      if (initialLoad.current === load) initialLoad.current = null;
+      if (version === revision.current) { setLoading(false); setShowingSaved(false); }
     }
   }, []);
 
@@ -57,8 +72,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!active) return;
       let id: string | null = null;
       try { id = localStorage.getItem(FAMILY_STORAGE_KEY); } catch { /* Session-only use remains available. */ }
-      if (id) void connect(id);
-      else setLoading(false);
+      if (!id) { setLoading(false); return; }
+      const saved = readCachedWorkspace(id);
+      if (saved) { setData(saved); setShowingSaved(true); setLoading(false); }
+      void connect(id);
     });
     return () => { active = false; invalidate(); };
   }, [connect, invalidate]);
@@ -66,15 +83,33 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     const id = familyIdRef.current;
     if (!id) return;
+    const closed = closures.current;
+    // Let a first load that is still running finish, so its result and its access checks are not discarded.
+    await initialLoad.current?.catch(() => undefined);
+    if (closed !== closures.current) return;
     const version = ++revision.current;
-    const workspace = await loadWorkspace(id);
-    if (version === revision.current) { setData(workspace); setError(null); }
+    try {
+      const workspace = await loadWorkspace(id);
+      if (version !== revision.current) return;
+      setData(workspace); setError(null);
+      saveCachedWorkspace(workspace);
+    } catch (cause) {
+      if (version === revision.current && cause instanceof ApiError && LOST_FAMILY_STATUSES.includes(cause.status)) {
+        clearCachedWorkspace();
+        setError(cause.message);
+        setData(null);
+      }
+      throw cause;
+    } finally {
+      if (version === revision.current) { setLoading(false); setShowingSaved(false); }
+    }
   }, []);
 
   function disconnect() {
-    revision.current++;
+    invalidate();
     familyIdRef.current = null;
-    setData(null); setError(null); setLoading(false);
+    setData(null); setError(null); setLoading(false); setShowingSaved(false);
+    clearCachedWorkspace();
     try { localStorage.removeItem(FAMILY_STORAGE_KEY); } catch { /* No server data is removed. */ }
   }
 
@@ -83,6 +118,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const needsChild = !data.dashboard.children.length && ["/dashboard", "/records", "/insights", "/ai"].includes(path);
   return <Context.Provider value={{ ...data, refresh, disconnect }}>
     {process.env.NEXT_PUBLIC_NATIVE_AUTH_REDIRECT_URI && <QuickRecord key={data.family.id} familyId={data.family.id} babies={data.dashboard.children} refresh={refresh} />}
+    {showingSaved && <p role="status" className="mx-auto max-w-2xl px-4 pt-3 text-sm text-ink-muted">저장된 기록을 먼저 보여드려요. 최신 기록을 확인하고 있어요…</p>}
     {error && <p role="alert" className="mx-auto max-w-2xl px-4 pt-3 text-sm text-accent-deep">{error}</p>}
     {needsChild ? <main className="page">
       <section className="panel space-y-4">

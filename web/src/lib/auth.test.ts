@@ -29,19 +29,22 @@ it("prepares a normal HTTPS login link without navigating", async () => {
   expect(location.href).toBe("http://localhost:3000/dashboard");
 });
 
-it("restores a still-valid login after a page refresh", async () => {
-  sessionStorage.setItem("twinlog:auth:session:v1", JSON.stringify({
+it("restores a still-valid login after the app is reopened", async () => {
+  localStorage.setItem("twinlog:auth:session:v1", JSON.stringify({
     idToken: "restored-id-token",
-    expiresAt: Date.now() + 60_000,
+    expiresAt: Date.now() + 600_000,
   }));
+  const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
 
-  const { authHeaders } = await import("./auth");
+  const { authHeaders, restoreLogin } = await import("./auth");
 
   expect(authHeaders()).toEqual({ Authorization: "Bearer restored-id-token" });
+  await expect(restoreLogin()).resolves.toBe(true);
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it("does not restore an expired saved login", async () => {
-  sessionStorage.setItem("twinlog:auth:session:v1", JSON.stringify({
+  localStorage.setItem("twinlog:auth:session:v1", JSON.stringify({
     idToken: "expired-id-token",
     expiresAt: Date.now() - 1,
   }));
@@ -49,7 +52,79 @@ it("does not restore an expired saved login", async () => {
   const { authHeaders } = await import("./auth");
 
   expect(authHeaders()).toEqual({});
-  expect(sessionStorage.getItem("twinlog:auth:session:v1")).toBeNull();
+  expect(localStorage.getItem("twinlog:auth:session:v1")).toBeNull();
+});
+
+it("does not use a token that is about to expire", async () => {
+  localStorage.setItem("twinlog:auth:session:v1", JSON.stringify({
+    idToken: "almost-expired-id-token",
+    expiresAt: Date.now() + 5_000,
+  }));
+
+  const { authHeaders } = await import("./auth");
+
+  expect(authHeaders()).toEqual({});
+});
+
+it("ignores a corrupted saved login", async () => {
+  localStorage.setItem("twinlog:auth:session:v1", "{not json");
+
+  const { authHeaders } = await import("./auth");
+
+  expect(authHeaders()).toEqual({});
+  expect(localStorage.getItem("twinlog:auth:session:v1")).toBeNull();
+});
+
+it("keeps the refresh token when the renewal cannot reach the server", async () => {
+  localStorage.setItem("twinlog:auth:refresh:v1", "long-lived-refresh-token");
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+  const { restoreLogin } = await import("./auth");
+
+  await expect(restoreLogin()).rejects.toThrow("서버에 연결하지 못했어요");
+
+  expect(localStorage.getItem("twinlog:auth:refresh:v1")).toBe("long-lived-refresh-token");
+});
+
+it("keeps the refresh token when the login service is temporarily failing", async () => {
+  localStorage.setItem("twinlog:auth:refresh:v1", "long-lived-refresh-token");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 502 })));
+  const { restoreLogin } = await import("./auth");
+
+  await expect(restoreLogin()).rejects.toThrow("서버에 연결하지 못했어요");
+
+  expect(localStorage.getItem("twinlog:auth:refresh:v1")).toBe("long-lived-refresh-token");
+});
+
+it("signs out only when the refresh token itself is rejected", async () => {
+  localStorage.setItem("twinlog:auth:refresh:v1", "revoked-refresh-token");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+  const { restoreLogin } = await import("./auth");
+
+  await expect(restoreLogin()).resolves.toBe(false);
+
+  expect(localStorage.getItem("twinlog:auth:refresh:v1")).toBeNull();
+});
+
+it("removes the saved dashboard together with a rejected login", async () => {
+  localStorage.setItem("twinlog:auth:refresh:v1", "revoked-refresh-token");
+  localStorage.setItem("twinlog:workspace:v1", JSON.stringify({ family: { id: "family", name: "이전 가족" } }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+  const { restoreLogin } = await import("./auth");
+
+  await expect(restoreLogin()).resolves.toBe(false);
+
+  expect(localStorage.getItem("twinlog:workspace:v1")).toBeNull();
+});
+
+it("forgets only the ID token so the refresh token can renew it", async () => {
+  localStorage.setItem("twinlog:auth:refresh:v1", "long-lived-refresh-token");
+  localStorage.setItem("twinlog:auth:session:v1", JSON.stringify({ idToken: "id-token", expiresAt: Date.now() + 600_000 }));
+  const { authHeaders, forgetIdToken } = await import("./auth");
+
+  forgetIdToken();
+
+  expect(authHeaders()).toEqual({});
+  expect(localStorage.getItem("twinlog:auth:refresh:v1")).toBe("long-lived-refresh-token");
 });
 
 it("refreshes an expired browser session with the saved Cognito refresh token", async () => {
