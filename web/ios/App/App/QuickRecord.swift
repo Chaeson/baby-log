@@ -1,5 +1,6 @@
 import AppIntents
 import Capacitor
+import WidgetKit
 
 enum RecordKind: String, AppEnum {
     case feeding, pee, poop, sleep
@@ -30,17 +31,28 @@ struct BabyLogShortcuts: AppShortcutsProvider {
     }
 }
 
-// Both entry points only prepare a draft. The signed-in user chooses a child in BabyLog.
+// The widget extension reads the same values; keep both in step with BabyLogWidget.swift.
+enum WidgetShare {
+    static let group = "group.link.chaeson.babylog"
+    static let childrenKey = "quickRecord.children"
+    static let maxChildren = 20
+    static let maxTextLength = 100
+}
+
+// Both entry points only prepare a draft. The signed-in user confirms the child in BabyLog.
 @objc(QuickRecordPlugin)
 final class QuickRecordPlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "QuickRecordPlugin"
     let jsName = "QuickRecord"
-    let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "take", returnType: CAPPluginReturnPromise)]
+    let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "take", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setChildren", returnType: CAPPluginReturnPromise),
+    ]
     @MainActor private static weak var current: QuickRecordPlugin?
-    @MainActor private static var pending: (kind: String, amount: Int?, date: Date)?
+    @MainActor private static var pending: (kind: String, amount: Int?, childId: String?, date: Date)?
 
-    @MainActor static func present(_ kind: String, amount: Int? = nil) {
-        pending = (kind, amount, Date())
+    @MainActor static func present(_ kind: String, amount: Int? = nil, childId: String? = nil) {
+        pending = (kind, amount, childId, Date())
         current?.notifyListeners("ready", data: [:])
     }
 
@@ -52,7 +64,30 @@ final class QuickRecordPlugin: CAPPlugin, CAPBridgedPlugin {
             guard Date().timeIntervalSince(draft.date) < 120 else { call.resolve(); return }
             var data: [String: Any] = ["kind": draft.kind]
             if let amount = draft.amount { data["amount"] = amount }
+            if let childId = draft.childId { data["childId"] = childId }
             call.resolve(data)
         }
+    }
+
+    /// Shares only child names and IDs with the widget, so its settings can offer a child to pick.
+    @objc func setChildren(_ call: CAPPluginCall) {
+        guard let items = call.getArray("children") as? [[String: Any]] else {
+            call.reject("children must be a list of { id, name }")
+            return
+        }
+        let children: [[String: String]] = items.prefix(WidgetShare.maxChildren).compactMap { item in
+            guard let id = item["id"] as? String, let name = item["name"] as? String,
+                  !id.isEmpty, !name.isEmpty,
+                  id.count <= WidgetShare.maxTextLength, name.count <= WidgetShare.maxTextLength else { return nil }
+            return ["id": id, "name": name]
+        }
+        guard let shared = UserDefaults(suiteName: WidgetShare.group) else {
+            call.reject("The widget's shared storage is unavailable")
+            return
+        }
+        if children.isEmpty { shared.removeObject(forKey: WidgetShare.childrenKey) }
+        else { shared.set(children, forKey: WidgetShare.childrenKey) }
+        WidgetCenter.shared.reloadAllTimelines()
+        call.resolve()
     }
 }

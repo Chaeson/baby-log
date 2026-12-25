@@ -12,7 +12,7 @@ const { notificationScheduler } = await import("../src/push.mjs");
 const { handler } = await import("../src/handler.mjs");
 const familyId = "11111111-1111-4111-8111-111111111111";
 
-function setup(t, subjects) {
+function setup(t, subjects, childName = "하늘") {
   const now = Date.parse("2026-12-19T00:30:00+09:00");
   t.mock.method(Date, "now", () => now);
   const rows = new Map();
@@ -26,7 +26,7 @@ function setup(t, subjects) {
     supplements: [{ id: "test", name: "비타민D", times: ["00:30"] }],
   } } }]);
   t.mock.method(store, "query", async (pk, { prefix }) => ({
-    "CHILD#": [{ id: "baby", name: "하늘" }],
+    "CHILD#": [{ id: "baby", name: childName }],
     "EVENT#": [
       { id: "f", childId: "baby", eventType: "FEEDING", occurredAt: new Date(now - 7200000).toISOString() },
       { id: "d", childId: "baby", eventType: "DIAPER", diaperType: "BOTH", occurredAt: new Date(now - 43200000).toISOString() },
@@ -44,14 +44,22 @@ function setup(t, subjects) {
   return alerts;
 }
 
-test("scheduled alerts use only the category, and a second poll does not repeat them", async t => {
+test("scheduled alerts name the child with only the category as text, and a second poll does not repeat them", async t => {
   const alerts = setup(t, ["parent"]);
   assert.deepEqual(await notificationScheduler(), { sent: 4 });
   assert.deepEqual(await notificationScheduler(), { sent: 0 });
   assert.deepEqual(alerts, [
     "🍼 수유 시간이에요.", "💧 소변 기록을 확인해 주세요.",
     "💩 대변 기록을 확인해 주세요.", "💊 영양제를 챙겨주세요.",
-  ].map(body => ({ title: "BabyLog", body, target: "endpoint-parent" })));
+  ].map(body => ({ title: "하늘", body, target: "endpoint-parent" })));
+  assert.ok(alerts.every(alert => !alert.body.includes("비타민D")), "supplement names stay out of alerts");
+});
+
+test("scheduled alerts fall back to the app name when a child has no usable name", async t => {
+  const alerts = setup(t, ["parent"], "  ");
+  await notificationScheduler();
+  assert.equal(alerts.length, 4);
+  assert.ok(alerts.every(alert => alert.title === "BabyLog"));
 });
 
 test("camera alert excludes sender and omits device name", async t => {

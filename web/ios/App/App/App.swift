@@ -12,7 +12,10 @@ struct CapacitorApp: App {
                     if url.scheme == "link.chaeson.babylog", url.host == "quick" {
                         let kind = url.lastPathComponent
                         if kind == "choose" || RecordKind(rawValue: kind) != nil {
-                            QuickRecordPlugin.present(kind)
+                            // A widget set up for one child names that child; BabyLog still checks it against the signed-in family.
+                            let childId = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                                .queryItems?.first { $0.name == "child" }?.value
+                            QuickRecordPlugin.present(kind, childId: childId)
                         }
                         return
                     }
