@@ -6,7 +6,7 @@ The MVP stores notification preferences per child in DynamoDB. The scheduled Lam
 - an opted-in 6-hour urine or 12-hour stool record check;
 - each enabled supplement's individual daily times (up to eight per supplement).
 
-Each reminder is deduplicated against the event or scheduled time that caused it. Recording a new event starts a new reminder interval. Text is phrased as a gentle record check, not a medical warning. All reminders are optional and disabled until a caregiver saves their choices.
+Each reminder is deduplicated against the event or scheduled time that caused it. Recording a new event starts a new reminder interval. The title is the child's name so caregivers of several children know whose reminder it is; the body is only the category, without amounts, times or supplement names. Text is phrased as a gentle record check, not a medical warning. All reminders are optional and disabled until a caregiver saves their choices.
 
 The API and scheduler send through Amazon SNS Mobile Push. Device tokens are exchanged for SNS endpoints and only the endpoint ARN is stored with the family and authenticated caregiver. The APNs signing key is not stored in this repository.
 

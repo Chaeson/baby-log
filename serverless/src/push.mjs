@@ -109,7 +109,16 @@ const reminderBodies = {
   supplement: "💊 영양제를 챙겨주세요.",
 };
 
-async function sendOnce(familyId, kind, eventKey) {
+const DEFAULT_REMINDER_TITLE = "BabyLog";
+
+// Each reminder belongs to one child, so the title says whose it is. The body stays a plain
+// category: no amounts, times or supplement names reach the lock screen.
+function reminderTitle(child) {
+  const name = typeof child?.name === "string" ? child.name.trim() : "";
+  return name || DEFAULT_REMINDER_TITLE;
+}
+
+async function sendOnce(familyId, kind, eventKey, child) {
   const key = `${kind}:${eventKey}`;
   const id = sendKey(familyId, key);
   const pk = `FAMILY#${familyId}`;
@@ -138,7 +147,7 @@ async function sendOnce(familyId, kind, eventKey) {
     throw error;
   }
   const results = await Promise.allSettled(targets.map(device =>
-    sendToEndpoint(device.endpointArn, "BabyLog", reminderBodies[kind])));
+    sendToEndpoint(device.endpointArn, reminderTitle(child), reminderBodies[kind])));
   const pending = [];
   const messageIds = previous?.messageIds ?? [];
   for (const [index, result] of results.entries()) {
@@ -178,7 +187,7 @@ export async function notificationScheduler() {
       const feed = childEvents.find((item) => item.eventType === "FEEDING");
       if (setting.feeding?.enabled && setting.feeding.intervalMinutes && feed) {
         const dueAt = new Date(feed.occurredAt).getTime() + setting.feeding.intervalMinutes * 60000;
-        if (now >= dueAt) sent += Number(await sendOnce(familyId, "feed", `${child.id}:${feed.id}`));
+        if (now >= dueAt) sent += Number(await sendOnce(familyId, "feed", `${child.id}:${feed.id}`, child));
       }
       for (const [kind, enabled, match] of [
         ["pee", setting.health?.pee === true, item => item.eventType === "DIAPER" && ["PEE", "BOTH"].includes(item.diaperType)],
@@ -189,7 +198,7 @@ export async function notificationScheduler() {
         if (!last) continue;
         const threshold = kind === "pee" ? 6 : 12;
         if (now >= new Date(last.occurredAt).getTime() + threshold * 3600000) {
-          sent += Number(await sendOnce(familyId, kind, `${child.id}:${last.id}`));
+          sent += Number(await sendOnce(familyId, kind, `${child.id}:${last.id}`, child));
         }
       }
       for (const supplement of setting.supplements ?? []) {
@@ -197,7 +206,7 @@ export async function notificationScheduler() {
         for (const time of supplement.times ?? []) {
           const matchingMinute = [...recentMinutes].find((value) => value.endsWith(` ${time}`));
           if (matchingMinute) {
-            sent += Number(await sendOnce(familyId, "supplement", `${child.id}:${supplement.id}:${matchingMinute}`));
+            sent += Number(await sendOnce(familyId, "supplement", `${child.id}:${supplement.id}:${matchingMinute}`, child));
           }
         }
       }
