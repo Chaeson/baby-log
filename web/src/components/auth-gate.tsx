@@ -1,17 +1,26 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { WithdrawalReceipt, WithdrawalStatus } from "./withdrawal";
 import { PolicyLink } from "./support";
 import { API_BASE_URL, FAMILY_STORAGE_KEY } from "@/lib/api";
-import { authHeaders, finishLogin, isNativeApp, isNativeAuthCallback, logout, openLoginUrl, prepareLoginUrl, restoreLogin } from "@/lib/auth";
+import { authHeaders, finishLogin, forgetIdToken, isNativeApp, isNativeAuthCallback, logout, openLoginUrl, prepareLoginUrl, restoreLogin } from "@/lib/auth";
+import { CONNECTION_ERROR_MESSAGE, fetchWithTimeout } from "@/lib/fetch-timeout";
+import { clearCachedWorkspace, discardPreloadedWorkspace, preloadWorkspace, readCachedWorkspace, savedFamilyId } from "@/lib/workspace-cache";
+
+// Matches the API client limit: long enough for a Lambda cold start, short enough to offer a retry.
+const SESSION_TIMEOUT_MS = 15_000;
+const CONFIG_TIMEOUT_MS = 8_000;
 
 type GateScreen = "checking" | "login" | "error" | "withdrawn";
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const [receipt,setReceipt] = useState("");
   useEffect(() => {
-    const received = (event: Event) => setReceipt((event as CustomEvent<string>).detail);
+    const received = (event: Event) => {
+      clearCachedWorkspace();
+      setReceipt((event as CustomEvent<string>).detail);
+    };
     window.addEventListener("babylog-withdrawn", received);
     return () => window.removeEventListener("babylog-withdrawn", received);
   }, []);
@@ -21,27 +30,72 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [loginUrl, setLoginUrl] = useState("");
   const [nativeApp, setNativeApp] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Remounts the signed-in screens when the server reports a different family than the one shown early.
+  const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
     let active = true;
     let removeNativeListener: (() => Promise<void>) | undefined;
     const handledCallbacks = new Set<string>();
 
-    async function loadAuthenticatedSession() {
-      const response = await fetch(`${API_BASE_URL}/api/v1/session`, { method: "POST", headers: authHeaders() });
+    function dropEarlyWorkspace() {
+      discardPreloadedWorkspace();
+      clearCachedWorkspace();
+    }
+
+    async function loadAuthenticatedSession(canRenew = true): Promise<void> {
+      const familyId = savedFamilyId();
+      // A dashboard saved earlier today is shown at once; the session is then confirmed behind it.
+      const showingSaved = Boolean(familyId && readCachedWorkspace(familyId));
+      if (familyId) preloadWorkspace(familyId);
+      if (showingSaved && active) setReady(true);
+
+      let response: Response;
+      try {
+        response = await fetchWithTimeout(`${API_BASE_URL}/api/v1/session`, { method: "POST", headers: authHeaders() }, SESSION_TIMEOUT_MS);
+      } catch {
+        // The saved screen stays usable and reports the failed refresh itself.
+        if (showingSaved) return;
+        discardPreloadedWorkspace();
+        throw new Error(CONNECTION_ERROR_MESSAGE);
+      }
       if (!active) return;
       if (response.status === 423) {
+        dropEarlyWorkspace();
         setReady(false);
         setLoginUrl("");
         setMessage("탈퇴 및 삭제 요청이 접수되어 계정 이용이 중지됐어요. 다른 아이디로 로그인해 주세요.");
         setScreen("withdrawn");
         return;
       }
-      if (response.status === 401 || response.status === 403) throw new Error("로그인 세션이 만료됐어요. 다시 로그인해 주세요.");
-      if (!response.ok) throw new Error("서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      if (response.status === 401 && canRenew) {
+        // The server no longer accepts a token this device still considered valid.
+        discardPreloadedWorkspace();
+        forgetIdToken();
+        if (await restoreLogin()) {
+          await loadAuthenticatedSession(false);
+          // The screens shown early loaded with the rejected token; start them again with the renewed one.
+          if (showingSaved && active) setGeneration(value => value + 1);
+          return;
+        }
+      }
+      if (response.status === 401 || response.status === 403) {
+        dropEarlyWorkspace();
+        setReady(false);
+        throw new Error("로그인 세션이 만료됐어요. 다시 로그인해 주세요.");
+      }
+      if (!response.ok) {
+        if (showingSaved) return;
+        discardPreloadedWorkspace();
+        throw new Error(CONNECTION_ERROR_MESSAGE);
+      }
       const session = await response.json();
       if (session.familyId) localStorage.setItem(FAMILY_STORAGE_KEY, session.familyId);
       else localStorage.removeItem(FAMILY_STORAGE_KEY);
+      if ((session.familyId ?? null) !== familyId) {
+        dropEarlyWorkspace();
+        if (showingSaved && active) setGeneration(value => value + 1);
+      }
       if (active) setReady(true);
     }
 
@@ -61,6 +115,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setReceipt("");
       setScreen("checking");
       setLoginUrl("");
+      dropEarlyWorkspace();
       try { localStorage.removeItem(FAMILY_STORAGE_KEY); } catch { /* Storage may be unavailable. */ }
       void showLogin().catch(() => {
         if (!active) return;
@@ -119,11 +174,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
           }
         }
 
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 8_000);
-        let config: Response;
-        try { config = await fetch(`${API_BASE_URL}/api/v1/session/config`, { cache: "no-store", signal: controller.signal }); }
-        finally { clearTimeout(timeout); }
+        await finishLogin();
+        // A saved login goes straight to the session; the sign-in settings are only needed to offer a login.
+        if (await restoreLogin()) {
+          await loadAuthenticatedSession();
+          return;
+        }
+
+        const config = await fetchWithTimeout(`${API_BASE_URL}/api/v1/session/config`, { cache: "no-store" }, CONFIG_TIMEOUT_MS)
+          .catch(() => { throw new Error("서비스에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."); });
         if (!config.ok) throw new Error("서비스에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.");
         const settings = await config.json();
         if (settings.authenticationRequired === false) {
@@ -131,13 +190,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           return;
         }
         if (settings.authenticationRequired !== true) throw new Error("로그인 설정을 확인하지 못했어요. 다시 시도해 주세요.");
-
-        await finishLogin();
-        if (!await restoreLogin()) {
-          await showLogin();
-          return;
-        }
-        await loadAuthenticatedSession();
+        await showLogin();
       } catch (error) {
         if (!active) return;
         const detail = error instanceof Error ? error.message : "로그인 상태를 확인하지 못했어요.";
@@ -163,7 +216,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [attempt]);
 
   if (receipt) return <WithdrawalReceipt receipt={receipt} />;
-  if (ready) return children;
+  if (ready) return <Fragment key={generation}>{children}</Fragment>;
   const isToyGame = process.env.NEXT_PUBLIC_PRODUCT === "toygame";
   const title = isToyGame ? "TOYGAME" : "BabyLog";
   const tagline = isToyGame ? "잠깐의 여유, 가볍게 한 판" : "기록하는 시간은 줄이고\n아이를 기억하는 시간은 늘리고";

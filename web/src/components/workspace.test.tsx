@@ -2,7 +2,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceProvider, useWorkspace } from "./workspace";
-import { ApiError, FAMILY_STORAGE_KEY, loadWorkspace, setupFamily, request } from "@/lib/api";
+import { ApiError, FAMILY_STORAGE_KEY, ZONE_ID, loadWorkspace, setupFamily, request } from "@/lib/api";
+import { discardPreloadedWorkspace, preloadWorkspace, readCachedWorkspace, saveCachedWorkspace } from "@/lib/workspace-cache";
 import DashboardPage from "@/app/dashboard/page";
 import { mockDashboard } from "@/features/dashboard/mock-data";
 vi.mock("@/lib/api", async (original) => ({ ...await original<typeof import("@/lib/api")>(), loadWorkspace: vi.fn(), setupFamily: vi.fn(), request: vi.fn() }));
@@ -12,7 +13,9 @@ function Consumer() {
   const { family, refresh, disconnect } = useWorkspace();
   return <><p>{family.name}</p><button onClick={() => void refresh()}>갱신</button><button onClick={disconnect}>연결 해제</button></>;
 }
-beforeEach(() => { localStorage.clear(); vi.mocked(loadWorkspace).mockReset().mockResolvedValue(workspace); vi.mocked(setupFamily).mockReset(); });
+const today = new Intl.DateTimeFormat("en-CA", { timeZone: ZONE_ID }).format(new Date());
+const savedToday = { ...workspace, family: { id, name: "저장된 가족" }, dashboard: { ...mockDashboard, date: today } };
+beforeEach(() => { localStorage.clear(); discardPreloadedWorkspace(); vi.mocked(loadWorkspace).mockReset().mockResolvedValue(workspace); vi.mocked(setupFamily).mockReset(); });
 describe("family workspace", () => {
   it("updates both dashboard tables after saving and manually refreshing without navigation", async () => {
     localStorage.setItem(FAMILY_STORAGE_KEY, id);
@@ -100,5 +103,66 @@ describe("family workspace", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "연결 해제" }));
     await act(async () => finish(workspace));
     expect(screen.queryByText("연결된 가족")).not.toBeInTheDocument();
+  });
+  it("shows the dashboard saved today at once and replaces it with the current records", async () => {
+    localStorage.setItem(FAMILY_STORAGE_KEY, id);
+    saveCachedWorkspace(savedToday);
+    let finish!: (value: typeof workspace) => void;
+    vi.mocked(loadWorkspace).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    render(<WorkspaceProvider><Consumer /></WorkspaceProvider>);
+    expect(await screen.findByText("저장된 가족")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("최신 기록을 확인하고 있어요");
+    await act(async () => finish(workspace));
+    expect(await screen.findByText("연결된 가족")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+  it("lets the first load finish before a refresh requested while the saved dashboard is shown", async () => {
+    localStorage.setItem(FAMILY_STORAGE_KEY, id);
+    saveCachedWorkspace(savedToday);
+    let finish!: (value: typeof workspace) => void;
+    vi.mocked(loadWorkspace).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const latest = { ...workspace, family: { id, name: "최신 가족" } };
+    vi.mocked(loadWorkspace).mockResolvedValueOnce(latest);
+    render(<WorkspaceProvider><Consumer /></WorkspaceProvider>);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "갱신" }));
+    expect(loadWorkspace).toHaveBeenCalledOnce();
+    await act(async () => finish(workspace));
+    expect(await screen.findByText("최신 가족")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(loadWorkspace).toHaveBeenCalledTimes(2);
+  });
+  it("keeps the saved dashboard with a notice when the current records cannot be loaded", async () => {
+    localStorage.setItem(FAMILY_STORAGE_KEY, id);
+    saveCachedWorkspace(savedToday);
+    vi.mocked(loadWorkspace).mockRejectedValueOnce(new ApiError("연결 오류", 0));
+    render(<WorkspaceProvider><Consumer /></WorkspaceProvider>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("연결 오류");
+    expect(screen.getByText("저장된 가족")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+  it("removes the saved dashboard when the guardian no longer has access to the family", async () => {
+    localStorage.setItem(FAMILY_STORAGE_KEY, id);
+    saveCachedWorkspace(savedToday);
+    vi.mocked(loadWorkspace).mockRejectedValueOnce(new ApiError("권한 없음", 403));
+    render(<WorkspaceProvider><Consumer /></WorkspaceProvider>);
+    expect(await screen.findByText("우리 가족의 첫 기록")).toBeInTheDocument();
+    expect(screen.queryByText("저장된 가족")).not.toBeInTheDocument();
+    expect(readCachedWorkspace(id)).toBeNull();
+  });
+  it("uses the records preloaded during the login check instead of requesting them again", async () => {
+    localStorage.setItem(FAMILY_STORAGE_KEY, id);
+    preloadWorkspace(id);
+    render(<WorkspaceProvider><Consumer /></WorkspaceProvider>);
+    expect(await screen.findByText("연결된 가족")).toBeInTheDocument();
+    expect(loadWorkspace).toHaveBeenCalledOnce();
+  });
+  it("saves loaded records for the next launch and forgets them on disconnect", async () => {
+    localStorage.setItem(FAMILY_STORAGE_KEY, id);
+    vi.mocked(loadWorkspace).mockResolvedValue(savedToday);
+    render(<WorkspaceProvider><Consumer /></WorkspaceProvider>);
+    await screen.findByText("저장된 가족");
+    expect(readCachedWorkspace(id)).toEqual(savedToday);
+    await userEvent.setup().click(screen.getByRole("button", { name: "연결 해제" }));
+    expect(readCachedWorkspace(id)).toBeNull();
   });
 });

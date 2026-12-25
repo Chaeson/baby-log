@@ -1,39 +1,47 @@
-// Keep the short-lived Cognito ID token in the current browser session only.
-// This survives a refresh but is cleared when the browser session ends.
+import { CONNECTION_ERROR_MESSAGE, fetchWithTimeout } from "./fetch-timeout";
+
+// The Cognito ID token is kept next to the refresh token so that reopening the
+// app within its lifetime does not need a renewal round trip before the first screen.
 let idToken: string | null = null;
 let expiresAt = 0;
 const sessionKey = "twinlog:auth:session:v1";
 const refreshKey = "twinlog:auth:refresh:v1";
+// Treat a token as expired slightly early so it cannot lapse while a request is in flight.
+const EXPIRY_MARGIN_MS = 30_000;
+const isFresh = (expiry: number) => Date.now() < expiry - EXPIRY_MARGIN_MS;
 
-function clearSessionLogin() {
+/** Drops only the ID token; the refresh token can still renew the login. */
+export function forgetIdToken() {
   idToken = null;
   expiresAt = 0;
+  try { localStorage.removeItem(sessionKey); } catch { /* Storage may be unavailable. */ }
+  // Earlier versions kept the token in the browser session only.
   try { sessionStorage.removeItem(sessionKey); } catch { /* Storage may be unavailable. */ }
 }
 
 export function clearSavedLogin() {
-  clearSessionLogin();
+  forgetIdToken();
   try { localStorage.removeItem(refreshKey); } catch { /* Storage may be unavailable. */ }
 }
 
 function restoreSavedLogin() {
-  if (idToken && Date.now() < expiresAt) return true;
+  if (idToken && isFresh(expiresAt)) return true;
   try {
-    const raw = sessionStorage.getItem(sessionKey);
+    const raw = localStorage.getItem(sessionKey);
     if (!raw) return false;
     const saved: unknown = JSON.parse(raw);
     if (typeof saved !== "object" || saved === null ||
       typeof (saved as { idToken?: unknown }).idToken !== "string" ||
       typeof (saved as { expiresAt?: unknown }).expiresAt !== "number" ||
-      Date.now() >= (saved as { expiresAt: number }).expiresAt) {
-      clearSessionLogin();
+      !isFresh((saved as { expiresAt: number }).expiresAt)) {
+      forgetIdToken();
       return false;
     }
     idToken = (saved as { idToken: string }).idToken;
     expiresAt = (saved as { expiresAt: number }).expiresAt;
     return true;
   } catch {
-    clearSessionLogin();
+    forgetIdToken();
     return false;
   }
 }
@@ -41,7 +49,7 @@ function restoreSavedLogin() {
 function saveLogin(token: string, expiresIn: number, refreshToken?: string) {
   idToken = token;
   expiresAt = Date.now() + expiresIn * 1000;
-  try { sessionStorage.setItem(sessionKey, JSON.stringify({ idToken, expiresAt })); } catch { /* In-memory auth still works. */ }
+  try { localStorage.setItem(sessionKey, JSON.stringify({ idToken, expiresAt })); } catch { /* In-memory auth still works. */ }
   if (refreshToken) try { localStorage.setItem(refreshKey, refreshToken); } catch { /* The current tab can still stay signed in. */ }
 }
 
@@ -82,13 +90,13 @@ export async function isNativeAuthCallback(url: string) {
   }
 }
 
-async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit, timeoutMs = 8_000) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try { return await fetch(input, { ...init, signal: controller.signal }); }
-  finally { clearTimeout(timeout); }
-}
+// Only an answer that rejects the refresh token itself ends the saved login.
+const REJECTED_LOGIN_STATUSES = [400, 401, 403];
 
+/**
+ * Returns false when there is no usable saved login. A slow or unreachable
+ * server throws instead, so a brief outage never signs the family out.
+ */
 export async function restoreLogin() {
   if (authHeaders().Authorization) return true;
   let refreshToken: string | null;
@@ -100,18 +108,15 @@ export async function restoreLogin() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ refreshToken }),
   }); } catch {
+    throw new Error(CONNECTION_ERROR_MESSAGE);
+  }
+  if (REJECTED_LOGIN_STATUSES.includes(response.status)) {
     clearSavedLogin();
     return false;
   }
-  if (!response.ok) {
-    clearSavedLogin();
-    return false;
-  }
-  const result = await response.json();
-  if (typeof result.idToken !== "string" || typeof result.expiresIn !== "number") {
-    clearSavedLogin();
-    return false;
-  }
+  if (!response.ok) throw new Error(CONNECTION_ERROR_MESSAGE);
+  const result = await response.json().catch(() => null) as { idToken?: unknown; expiresIn?: unknown } | null;
+  if (typeof result?.idToken !== "string" || typeof result.expiresIn !== "number") throw new Error(CONNECTION_ERROR_MESSAGE);
   saveLogin(result.idToken, result.expiresIn);
   return true;
 }
