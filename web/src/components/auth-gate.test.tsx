@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AuthGate } from "./auth-gate";
 
@@ -43,6 +44,7 @@ const answer = (status: number, body: unknown = {}) => ({ ok: status >= 200 && s
 const requestedUrls = () => fetcher.mock.calls.map(([url]) => url);
 
 beforeEach(() => {
+  mounts.mockReset();
   prepareLoginUrl.mockReset().mockResolvedValue("https://auth.example.com/oauth2/authorize?client_id=client-id");
   restoreLogin.mockReset().mockResolvedValue(false);
   isNativeApp.mockReset().mockResolvedValue(false);
@@ -54,6 +56,12 @@ beforeEach(() => {
     url === CONFIG_URL ? answer(200, { authenticationRequired: true }) : answer(200, { familyId: FAMILY_ID }));
   vi.stubGlobal("fetch", fetcher);
 });
+
+const mounts = vi.fn();
+function Protected() {
+  useEffect(() => { mounts(); }, []);
+  return <p>보호된 화면</p>;
+}
 
 it("renders Cognito login as a normal external link", async () => {
   render(<AuthGate><p>보호된 화면</p></AuthGate>);
@@ -108,17 +116,23 @@ it("shows the saved dashboard before the session answer arrives", async () => {
   expect(await screen.findByText("보호된 화면")).toBeInTheDocument();
 });
 
-it("keeps the saved dashboard on screen when the session check cannot reach the server", async () => {
+it.each([
+  ["cannot reach the server", () => fetcher.mockRejectedValue(new TypeError("Failed to fetch"))],
+  ["answers with a server error", () => fetcher.mockResolvedValue(answer(503))],
+])("keeps the saved dashboard and its running load when the session check %s", async (_case, arrange) => {
   restoreLogin.mockResolvedValue(true);
   cache.savedFamilyId.mockReturnValue(FAMILY_ID);
   cache.readCachedWorkspace.mockReturnValue({ family: { id: FAMILY_ID } });
-  fetcher.mockRejectedValue(new TypeError("Failed to fetch"));
+  arrange();
 
   render(<AuthGate><p>보호된 화면</p></AuthGate>);
 
   expect(await screen.findByText("보호된 화면")).toBeInTheDocument();
   await waitFor(() => expect(fetcher).toHaveBeenCalled());
-  expect(screen.queryByText("연결을 확인해 주세요")).not.toBeInTheDocument();
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByText("보호된 화면")).toBeInTheDocument();
+  expect(cache.discardPreloadedWorkspace).not.toHaveBeenCalled();
+  expect(cache.clearCachedWorkspace).not.toHaveBeenCalled();
 });
 
 it("offers a retry instead of waiting forever when the session check fails", async () => {
@@ -190,4 +204,82 @@ it("drops the early family data when the server reports a different family", asy
   expect(cache.discardPreloadedWorkspace).toHaveBeenCalled();
   expect(cache.clearCachedWorkspace).toHaveBeenCalled();
   expect(localStorage.getItem("twinlog:family:v1")).toBe(FAMILY_ID);
+});
+
+it("clears anything saved for an earlier login before offering the login screen", async () => {
+  render(<AuthGate><p>보호된 화면</p></AuthGate>);
+
+  await screen.findByRole("link", { name: "로그인하고 시작하기" });
+
+  expect(cache.clearCachedWorkspace).toHaveBeenCalled();
+  expect(cache.discardPreloadedWorkspace).toHaveBeenCalled();
+});
+
+it("restarts the screens shown early when the server reports a different family", async () => {
+  restoreLogin.mockResolvedValue(true);
+  cache.savedFamilyId.mockReturnValue("previous-family");
+  cache.readCachedWorkspace.mockReturnValue({ family: { id: "previous-family" } });
+  let answerSession!: (value: unknown) => void;
+  fetcher.mockReturnValue(new Promise(resolve => { answerSession = resolve; }));
+
+  render(<AuthGate><Protected /></AuthGate>);
+
+  await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
+  answerSession(answer(200, { familyId: FAMILY_ID }));
+  await waitFor(() => expect(mounts).toHaveBeenCalledTimes(2));
+  expect(cache.clearCachedWorkspace).toHaveBeenCalled();
+});
+
+it("restarts the screens shown early after renewing a token the server rejected", async () => {
+  restoreLogin.mockResolvedValue(true);
+  cache.savedFamilyId.mockReturnValue(FAMILY_ID);
+  cache.readCachedWorkspace.mockReturnValue({ family: { id: FAMILY_ID } });
+  let rejectToken!: (value: unknown) => void;
+  fetcher.mockReturnValueOnce(new Promise(resolve => { rejectToken = resolve; })).mockResolvedValueOnce(answer(200, { familyId: FAMILY_ID }));
+
+  render(<AuthGate><Protected /></AuthGate>);
+
+  await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
+  rejectToken(answer(401));
+  await waitFor(() => expect(mounts).toHaveBeenCalledTimes(2));
+  expect(cache.clearCachedWorkspace).not.toHaveBeenCalled();
+});
+
+it("does not restart the screens when the session simply confirms the saved family", async () => {
+  restoreLogin.mockResolvedValue(true);
+  cache.savedFamilyId.mockReturnValue(FAMILY_ID);
+  cache.readCachedWorkspace.mockReturnValue({ family: { id: FAMILY_ID } });
+
+  render(<AuthGate><Protected /></AuthGate>);
+
+  await waitFor(() => expect(localStorage.getItem("twinlog:family:v1")).toBe(FAMILY_ID));
+  await act(async () => { await Promise.resolve(); });
+  expect(mounts).toHaveBeenCalledOnce();
+});
+
+it("replaces the saved dashboard with a retry screen when a rejected token cannot be renewed", async () => {
+  restoreLogin.mockResolvedValueOnce(true).mockRejectedValue(new Error("서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."));
+  cache.savedFamilyId.mockReturnValue(FAMILY_ID);
+  cache.readCachedWorkspace.mockReturnValue({ family: { id: FAMILY_ID } });
+  fetcher.mockResolvedValue(answer(401));
+
+  render(<AuthGate><p>보호된 화면</p></AuthGate>);
+
+  expect(await screen.findByRole("button", { name: "다시 시도" })).toBeInTheDocument();
+  expect(screen.queryByText("보호된 화면")).not.toBeInTheDocument();
+});
+
+it("forgets the saved dashboard on logout and on withdrawal", async () => {
+  restoreLogin.mockResolvedValue(true);
+  cache.savedFamilyId.mockReturnValue(FAMILY_ID);
+  render(<AuthGate><p>보호된 화면</p></AuthGate>);
+  await screen.findByText("보호된 화면");
+  expect(cache.clearCachedWorkspace).not.toHaveBeenCalled();
+
+  act(() => { window.dispatchEvent(new CustomEvent("babylog-withdrawn", { detail: "" })); });
+  expect(cache.clearCachedWorkspace).toHaveBeenCalledTimes(1);
+
+  act(() => { window.dispatchEvent(new Event("babylog-logout")); });
+  expect(await screen.findByRole("link", { name: "로그인하고 시작하기" })).toBeInTheDocument();
+  expect(cache.clearCachedWorkspace.mock.calls.length).toBeGreaterThan(1);
 });

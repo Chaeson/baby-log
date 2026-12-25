@@ -72,7 +72,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
         // The server no longer accepts a token this device still considered valid.
         discardPreloadedWorkspace();
         forgetIdToken();
-        if (await restoreLogin()) {
+        const renewed = await restoreLogin().catch(error => {
+          // Without a token the screens shown early cannot work; offer the retry screen instead.
+          if (active) setReady(false);
+          throw error;
+        });
+        if (renewed) {
           await loadAuthenticatedSession(false);
           // The screens shown early loaded with the rejected token; start them again with the renewed one.
           if (showingSaved && active) setGeneration(value => value + 1);
@@ -101,6 +106,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
     let logoutWarning = "";
     async function showLogin(prompt = "로그인하고 가족의 기록을 이어서 확인하세요.") {
+      // Whoever signs in next may be a different guardian, so nothing saved may be shown early for them.
+      dropEarlyWorkspace();
       const url = await prepareLoginUrl();
       if (!active) return;
       setLoginUrl(url);

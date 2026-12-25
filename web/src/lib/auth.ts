@@ -1,4 +1,5 @@
 import { CONNECTION_ERROR_MESSAGE, fetchWithTimeout } from "./fetch-timeout";
+import { WORKSPACE_CACHE_KEY } from "./storage-keys";
 
 // The Cognito ID token is kept next to the refresh token so that reopening the
 // app within its lifetime does not need a renewal round trip before the first screen.
@@ -22,6 +23,8 @@ export function forgetIdToken() {
 export function clearSavedLogin() {
   forgetIdToken();
   try { localStorage.removeItem(refreshKey); } catch { /* Storage may be unavailable. */ }
+  // Records saved for this login must never greet whoever signs in next on the device.
+  try { localStorage.removeItem(WORKSPACE_CACHE_KEY); } catch { /* Storage may be unavailable. */ }
 }
 
 function restoreSavedLogin() {

@@ -1,10 +1,10 @@
 import { FAMILY_STORAGE_KEY, ZONE_ID, loadWorkspace } from "./api";
+import { WORKSPACE_CACHE_KEY as CACHE_KEY } from "./storage-keys";
 
 export type WorkspaceData = Awaited<ReturnType<typeof loadWorkspace>>;
 
 // The last dashboard is kept on this device so reopening the app can show it
 // immediately while the current records load in the background.
-const CACHE_KEY = "twinlog:workspace:v1";
 
 const todayInZone = () => new Intl.DateTimeFormat("en-CA", { timeZone: ZONE_ID }).format(new Date());
 

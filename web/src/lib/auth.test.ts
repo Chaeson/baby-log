@@ -105,6 +105,17 @@ it("signs out only when the refresh token itself is rejected", async () => {
   expect(localStorage.getItem("twinlog:auth:refresh:v1")).toBeNull();
 });
 
+it("removes the saved dashboard together with a rejected login", async () => {
+  localStorage.setItem("twinlog:auth:refresh:v1", "revoked-refresh-token");
+  localStorage.setItem("twinlog:workspace:v1", JSON.stringify({ family: { id: "family", name: "이전 가족" } }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+  const { restoreLogin } = await import("./auth");
+
+  await expect(restoreLogin()).resolves.toBe(false);
+
+  expect(localStorage.getItem("twinlog:workspace:v1")).toBeNull();
+});
+
 it("forgets only the ID token so the refresh token can renew it", async () => {
   localStorage.setItem("twinlog:auth:refresh:v1", "long-lived-refresh-token");
   localStorage.setItem("twinlog:auth:session:v1", JSON.stringify({ idToken: "id-token", expiresAt: Date.now() + 600_000 }));

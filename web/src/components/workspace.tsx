@@ -35,7 +35,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const familyIdRef = useRef<string | null>(null);
   const revision = useRef(0);
-  const invalidate = useCallback(() => { revision.current++; }, []);
+  // Counts unmounts and disconnects, after which no pending load may put a family back.
+  const closures = useRef(0);
+  const invalidate = useCallback(() => { revision.current++; closures.current++; }, []);
 
   const connect = useCallback(async (familyId: string) => {
     const version = ++revision.current;
@@ -81,21 +83,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     const id = familyIdRef.current;
     if (!id) return;
+    const closed = closures.current;
     // Let a first load that is still running finish, so its result and its access checks are not discarded.
     await initialLoad.current?.catch(() => undefined);
+    if (closed !== closures.current) return;
     const version = ++revision.current;
     try {
       const workspace = await loadWorkspace(id);
       if (version !== revision.current) return;
       setData(workspace); setError(null);
       saveCachedWorkspace(workspace);
+    } catch (cause) {
+      if (version === revision.current && cause instanceof ApiError && LOST_FAMILY_STATUSES.includes(cause.status)) {
+        clearCachedWorkspace();
+        setError(cause.message);
+        setData(null);
+      }
+      throw cause;
     } finally {
       if (version === revision.current) { setLoading(false); setShowingSaved(false); }
     }
   }, []);
 
   function disconnect() {
-    revision.current++;
+    invalidate();
     familyIdRef.current = null;
     setData(null); setError(null); setLoading(false); setShowingSaved(false);
     clearCachedWorkspace();
